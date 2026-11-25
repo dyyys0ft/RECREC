@@ -1,0 +1,31 @@
+#include "../src/app/Version.h"
+
+IDI_ICON1 ICON "../assets/recrec.ico"
+
+1 VERSIONINFO
+FILEVERSION RECREC_VERSION_MAJOR,RECREC_VERSION_MINOR,RECREC_VERSION_PATCH,0
+PRODUCTVERSION RECREC_VERSION_MAJOR,RECREC_VERSION_MINOR,RECREC_VERSION_PATCH,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "recrec"
+            VALUE "FileDescription", "recrec screen recorder"
+            VALUE "FileVersion", RECREC_VERSION_STRING
+            VALUE "InternalName", "recrec"
+            VALUE "OriginalFilename", "recrec.exe"
+            VALUE "ProductName", "recrec"
+            VALUE "ProductVersion", RECREC_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

@@ -1,0 +1,152 @@
+#pragma once
+
+#include "app/HardwareInfo.h"
+#include "app/Settings.h"
+#include "app/Updater.h"
+#include "capture/SourceEnumerator.h"
+
+#include <chrono>
+#include <atomic>
+#include <memory>
+#include <vector>
+#include <winrt/Microsoft.UI.Dispatching.h>
+#include <winrt/Microsoft.UI.Xaml.h>
+#include <winrt/Microsoft.UI.Xaml.Controls.h>
+
+namespace recrec
+{
+    class PreviewRenderer;
+    class RecordingController;
+    class WgcCapture;
+    class FrameScaler;
+    class HudWindow;
+    class WebcamOverlay;
+
+    class MainWindow
+    {
+    public:
+        explicit MainWindow(std::shared_ptr<Settings> settings);
+        ~MainWindow();
+
+        void Show();
+
+    private:
+        void BuildUi();
+        void LoadSources();
+        void LoadMicrophones();
+        void RefreshResolutionOptions();
+        void SyncSettingsControls();
+        void OpenOutputFolder();
+        void SelectRegion();
+        void ApplyProfile(int index);
+        int DeriveProfile() const;
+        void MarkCustomProfile();
+        void UpdateSizeHint();
+        std::wstring RecommendedSummary() const;
+        std::wstring RecommendationReason() const;
+        void StartCountdown();
+        void CancelCountdown();
+        void OnCountdownTick();
+        void ShowHud();
+        void HideHud();
+        void TranscribeAudioFile();
+        bool TogglePause();
+        bool ToggleMicrophone();
+        bool ToggleSystemAudio();
+        void StartWebcam();
+        void StopWebcam();
+        void BeginRecording();
+        void UpdatePreviewHeight();
+        void UpdateSourceLabel();
+        void ChooseSource();
+        void StartPreview();
+        void StopPreview();
+        void UpdateOutputLabel();
+        void ToggleRecording();
+        void StopRecording(bool allowPrompt);
+        void StopRecordingNow(bool allowPrompt);
+        void ShowBusy(std::wstring const& text);
+        void HideBusy();
+        std::wstring AskTranscriptionLanguage();
+        void StartTranscription(std::wstring const& file, std::wstring const& language);
+        void PromptTranscribeRecording(std::wstring const& path);
+        winrt::fire_and_forget ShowSettings();
+        winrt::fire_and_forget ShowInfo();
+        void CheckForUpdates();
+        winrt::fire_and_forget ShowUpdateAvailable(UpdateManifest manifest);
+        void StartUpdateDownload(UpdateManifest manifest);
+        void SetStatus(std::wstring const& text, bool recording = false);
+        void OnRecordingTick();
+
+        winrt::Microsoft::UI::Xaml::Window m_window{ nullptr };
+        std::shared_ptr<Settings> m_settings;
+        HardwareInfo m_hardware;
+        std::unique_ptr<RecordingController> m_controller;
+        std::unique_ptr<PreviewRenderer> m_preview;
+        std::unique_ptr<WgcCapture> m_previewCapture;
+        std::unique_ptr<FrameScaler> m_previewScaler;
+        std::unique_ptr<HudWindow> m_hud;
+        std::unique_ptr<WebcamOverlay> m_webcam;
+        winrt::Microsoft::UI::Xaml::DispatcherTimer m_timer{ nullptr };
+        winrt::Microsoft::UI::Xaml::DispatcherTimer m_countdownTimer{ nullptr };
+        std::chrono::steady_clock::time_point m_started{};
+
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox m_kindBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::ListView m_sourceList{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_previewMessage{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_sourceLabel{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_busyText{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_busyIcon{ nullptr };
+        winrt::Microsoft::UI::Xaml::DispatcherTimer m_busyTimer{ nullptr };
+        std::wstring m_busyBase;
+        int m_busyPhase = 0;
+        winrt::Microsoft::UI::Xaml::Controls::Grid m_busyOverlay{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Border m_previewCard{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_countdownText{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::SwapChainPanel m_previewPanel{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox m_micBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox m_resolutionBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox m_fpsBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox m_qualityBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox m_codecBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_sizeHint{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox m_profileBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox m_languageBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox m_countdownBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox m_transcribeLanguage{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_transcribeButton{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_transcribeHint{ nullptr };
+        bool m_transcriptionReady = false;
+        winrt::Microsoft::UI::Xaml::Controls::Slider m_countdownCustom{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_countdownValue{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::CheckBox m_showHudBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::CheckBox m_webcamBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::CheckBox m_recordHudBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::CheckBox m_askNameBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::CheckBox m_systemAudioBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_outputText{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_statusText{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_startButton{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_regionButton{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_updateButton{ nullptr };
+
+        std::vector<SourceInfo> m_sources;
+        std::vector<std::wstring> m_micIds;
+        std::vector<int> m_resolutionHeights;
+        int m_selected = -1;
+        bool m_recording = false;
+        bool m_shuttingDown = false;
+        bool m_isActive = true;
+        bool m_suppressSettings = false;
+        bool m_countdownActive = false;
+        int m_countdownRemaining = 0;
+        bool m_paused = false;
+        bool m_micEnabled = true;
+        bool m_systemEnabled = true;
+        std::chrono::steady_clock::time_point m_pauseBegan{};
+        std::chrono::steady_clock::duration m_pausedTotal{};
+        int64_t m_lastLogTick = 0;
+        std::atomic<int64_t> m_lastRecordingPreview{ 0 };
+        std::atomic<bool> m_updateBusy{ false };
+    };
+}

@@ -1,0 +1,2966 @@
+#include "ui/MainWindow.h"
+#include "ui/HudWindow.h"
+#include "ui/WebcamOverlay.h"
+#include "ui/SourcePicker.h"
+
+#include "app/RecordingController.h"
+#include "app/Localization.h"
+#include "app/Transcriber.h"
+#include "audio/WasapiCapture.h"
+#include "capture/WgcCapture.h"
+#include "capture/RegionSelector.h"
+#include "graphics/PreviewRenderer.h"
+#include "graphics/FrameScaler.h"
+#include "util/Log.h"
+
+#include <commctrl.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <shellapi.h>
+#include <winrt/Microsoft.UI.Windowing.h>
+#include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
+#include <winrt/Microsoft.UI.Xaml.Media.h>
+#include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.UI.h>
+#include <winrt/Windows.UI.Text.h>
+#include <winrt/base.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <iterator>
+#include <sstream>
+#include <thread>
+#include <utility>
+
+using namespace winrt;
+using namespace winrt::Microsoft::UI::Xaml;
+using namespace winrt::Microsoft::UI::Xaml::Controls;
+using namespace winrt::Microsoft::UI::Xaml::Media;
+
+namespace recrec
+{
+    namespace
+    {
+        SolidColorBrush Brush(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255)
+        {
+            return SolidColorBrush(winrt::Windows::UI::Color{ a, r, g, b });
+        }
+
+        TextBlock Label(std::wstring const& text, double size, SolidColorBrush const& color)
+        {
+            TextBlock block;
+            block.Text(text);
+            block.FontSize(size);
+            block.Foreground(color);
+            return block;
+        }
+
+        Border Card(UIElement const& child)
+        {
+            Border border;
+            border.Background(Brush(26, 18, 42));
+            border.BorderBrush(Brush(139, 92, 246));
+            border.BorderThickness(Thickness{ 1, 1, 1, 1 });
+            border.CornerRadius(CornerRadius{ 12 });
+            border.Padding(Thickness{ 12, 10, 12, 10 });
+            border.Child(child);
+            return border;
+        }
+
+        // Assets live next to the executable (assets\logo.png) so a published
+        // build keeps them, with a per-user fallback for quick changes.
+        std::wstring FindAsset(std::wstring const& name)
+        {
+            wchar_t module[MAX_PATH]{};
+            if (GetModuleFileNameW(nullptr, module, MAX_PATH) > 0)
+            {
+                auto candidate = std::filesystem::path(module).parent_path() /
+                    L"assets" / name;
+                std::error_code error;
+                if (std::filesystem::exists(candidate, error))
+                    return candidate.wstring();
+            }
+
+            wchar_t local[MAX_PATH]{};
+            auto size = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+            if (size > 0)
+            {
+                auto candidate = std::filesystem::path(local) / L"Recrec" / name;
+                std::error_code error;
+                if (std::filesystem::exists(candidate, error))
+                    return candidate.wstring();
+            }
+            return {};
+        }
+
+        struct Section
+        {
+            Border Box{ nullptr };
+            StackPanel Content{ nullptr };
+        };
+
+        Section MakeSection(std::wstring const& title)
+        {
+            Section section;
+            section.Box = Border();
+            section.Box.Background(Brush(32, 22, 52));
+            section.Box.BorderBrush(Brush(139, 92, 246));
+            section.Box.BorderThickness(Thickness{ 1, 1, 1, 1 });
+            section.Box.CornerRadius(CornerRadius{ 10 });
+            section.Box.Padding(Thickness{ 4, 1, 4, 3 });
+
+            auto panel = StackPanel();
+            panel.Spacing(2);
+            auto label = Label(title, 12.5, Brush(167, 139, 250));
+            label.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
+            panel.Children().Append(label);
+            section.Box.Child(panel);
+            section.Content = panel;
+            return section;
+        }
+
+        RowDefinition Row(GridLength height)
+        {
+            RowDefinition row;
+            row.Height(height);
+            return row;
+        }
+
+        ColumnDefinition Col(GridLength width)
+        {
+            ColumnDefinition column;
+            column.Width(width);
+            return column;
+        }
+
+        std::wstring ElapsedText(std::chrono::steady_clock::duration elapsed)
+        {
+            auto seconds = std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
+            wchar_t buffer[32]{};
+            swprintf_s(buffer, L"%02lld:%02lld", seconds / 60, seconds % 60);
+            return buffer;
+        }
+
+        void RevealInExplorer(std::wstring const& path)
+        {
+            auto pidl = ILCreateFromPathW(path.c_str());
+            if (!pidl)
+                return;
+            SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+            ILFree(pidl);
+        }
+
+        bool PickFolder(std::wstring const& initial, std::wstring& result)
+        {
+            com_ptr<IFileOpenDialog> dialog;
+            if (FAILED(CoCreateInstance(
+                    CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                    IID_PPV_ARGS(dialog.put()))))
+                return false;
+
+            DWORD options = 0;
+            dialog->GetOptions(&options);
+            dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+
+            if (!initial.empty() && std::filesystem::is_directory(initial))
+            {
+                com_ptr<IShellItem> folder;
+                if (SUCCEEDED(SHCreateItemFromParsingName(
+                        initial.c_str(), nullptr, IID_PPV_ARGS(folder.put()))))
+                    dialog->SetFolder(folder.get());
+            }
+
+            if (FAILED(dialog->Show(nullptr)))
+                return false;
+
+            com_ptr<IShellItem> item;
+            if (FAILED(dialog->GetResult(item.put())))
+                return false;
+
+            PWSTR raw = nullptr;
+            if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw)) || !raw)
+                return false;
+
+            result = raw;
+            CoTaskMemFree(raw);
+            return true;
+        }
+
+        bool PickAudioFile(std::wstring& result)
+        {
+            com_ptr<IFileOpenDialog> dialog;
+            if (FAILED(CoCreateInstance(
+                    CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                    IID_PPV_ARGS(dialog.put()))))
+                return false;
+
+            DWORD options = 0;
+            dialog->GetOptions(&options);
+            dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+
+            COMDLG_FILTERSPEC filters[] = {
+                { L"Audio o video", L"*.mp3;*.wav;*.m4a;*.aac;*.flac;*.ogg;*.opus;*.mp4;*.mkv;*.webm;*.mov;*.avi" },
+                { L"Todos los archivos", L"*.*" }
+            };
+            dialog->SetFileTypes(
+                static_cast<UINT>(std::size(filters)), filters);
+            dialog->SetTitle(L"recrec");
+
+            if (FAILED(dialog->Show(nullptr)))
+                return false;
+
+            com_ptr<IShellItem> item;
+            if (FAILED(dialog->GetResult(item.put())))
+                return false;
+
+            PWSTR raw = nullptr;
+            if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw)) || !raw)
+                return false;
+
+            result = raw;
+            CoTaskMemFree(raw);
+            return true;
+        }
+
+        bool PickSaveFile(std::wstring const& defaultPath, std::wstring& result)
+        {
+            Log(L"Save prompt: opening");
+            com_ptr<IFileSaveDialog> dialog;
+            auto created = CoCreateInstance(
+                CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER,
+                IID_PPV_ARGS(dialog.put()));
+            if (FAILED(created))
+            {
+                Log(L"Save prompt: CoCreateInstance failed");
+                return false;
+            }
+
+            COMDLG_FILTERSPEC filter{ L"MP4 video", L"*.mp4" };
+            dialog->SetFileTypes(1, &filter);
+            dialog->SetDefaultExtension(L"mp4");
+
+            std::filesystem::path defaultFile(defaultPath);
+            dialog->SetFileName(defaultFile.filename().c_str());
+
+            auto folderPath = defaultFile.parent_path();
+            if (!folderPath.empty())
+            {
+                std::error_code error;
+                std::filesystem::create_directories(folderPath, error);
+                com_ptr<IShellItem> folder;
+                if (SUCCEEDED(SHCreateItemFromParsingName(
+                        folderPath.c_str(), nullptr, IID_PPV_ARGS(folder.put()))))
+                    dialog->SetFolder(folder.get());
+            }
+
+            DWORD options = 0;
+            dialog->GetOptions(&options);
+            dialog->SetOptions(options | FOS_FORCEFILESYSTEM |
+                FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST);
+
+            if (FAILED(dialog->Show(GetActiveWindow())))
+            {
+                Log(L"Save prompt: Show failed or cancelled");
+                return false;
+            }
+
+            com_ptr<IShellItem> item;
+            if (FAILED(dialog->GetResult(item.put())))
+                return false;
+
+            PWSTR raw = nullptr;
+            if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw)) || !raw)
+                return false;
+
+            std::filesystem::path chosen(raw);
+            CoTaskMemFree(raw);
+            if (chosen.extension().empty())
+                chosen.replace_extension(L".mp4");
+            result = chosen.wstring();
+            Log(L"Save prompt: " + result);
+            return true;
+        }
+
+        std::pair<int, int> FitSize(int width, int height, int targetHeight)
+        {
+            if (targetHeight <= 0 || height <= targetHeight)
+                return { width, height };
+
+            auto outHeight = targetHeight & ~1;
+            auto outWidth = static_cast<int>(std::lround(
+                width * static_cast<double>(outHeight) / height));
+            outWidth = std::max(2, outWidth & ~1);
+            return { outWidth, outHeight };
+        }
+
+        // The recording canvas: always the resolution of the screen that holds
+        // the source. Window/tab/region content is fitted inside it.
+        std::pair<int, int> CanvasSize(SourceInfo const& source)
+        {
+            HMONITOR monitor = nullptr;
+            if (source.kind == SourceKind::Display || source.kind == SourceKind::Region)
+            {
+                monitor = source.monitor;
+            }
+            else if (source.hwnd)
+            {
+                monitor = MonitorFromWindow(source.hwnd, MONITOR_DEFAULTTONEAREST);
+            }
+
+            MONITORINFO info{};
+            info.cbSize = sizeof(info);
+            if (monitor && GetMonitorInfoW(monitor, &info))
+            {
+                return { static_cast<int>(info.rcMonitor.right - info.rcMonitor.left),
+                         static_cast<int>(info.rcMonitor.bottom - info.rcMonitor.top) };
+            }
+
+            return { GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+        }
+
+        // Keeps a browser-tab preview cropped to the page area while the
+        // window is resized (the browser chrome keeps a fixed pixel height).
+        struct TabCropTracker
+        {
+            int left = 0;
+            int top = 0;
+            int right = 0;
+            int bottom = 0;
+            int lastWidth = 0;
+            int lastHeight = 0;
+
+            void Update(FrameScaler& scaler, int width, int height)
+            {
+                if (width <= 0 || height <= 0 ||
+                    (width == lastWidth && height == lastHeight))
+                    return;
+
+                lastWidth = width;
+                lastHeight = height;
+                scaler.SetSourceRect(left, top,
+                    std::max(32, width - left - right),
+                    std::max(32, height - top - bottom));
+            }
+        };
+
+        void TrimMemory()
+        {
+            SetProcessWorkingSetSize(
+                GetCurrentProcess(),
+                static_cast<SIZE_T>(-1),
+                static_cast<SIZE_T>(-1));
+        }
+    }
+
+    MainWindow::MainWindow(std::shared_ptr<Settings> settings)
+        : m_settings(std::move(settings))
+    {
+        m_controller = std::make_unique<RecordingController>(m_settings);
+        m_preview = std::make_unique<PreviewRenderer>();
+        m_hardware = HardwareInfo::Detect();
+
+        m_window = Window();
+        m_window.Title(L"recrec native");
+
+        auto titleBar = m_window.AppWindow().TitleBar();
+        if (titleBar)
+        {
+            auto background = winrt::Windows::UI::Color{ 255, 15, 11, 24 };
+            auto foreground = winrt::Windows::UI::Color{ 255, 241, 236, 250 };
+            titleBar.BackgroundColor(background);
+            titleBar.ForegroundColor(foreground);
+            titleBar.ButtonBackgroundColor(background);
+            titleBar.ButtonForegroundColor(foreground);
+            titleBar.ButtonHoverBackgroundColor(winrt::Windows::UI::Color{ 255, 46, 34, 66 });
+            titleBar.ButtonHoverForegroundColor(foreground);
+            titleBar.ButtonPressedBackgroundColor(winrt::Windows::UI::Color{ 255, 60, 45, 86 });
+            titleBar.ButtonPressedForegroundColor(foreground);
+        }
+
+        auto iconPath = FindAsset(L"recrec.ico");
+        if (iconPath.empty())
+            iconPath = FindAsset(L"logo.ico");
+        if (!iconPath.empty())
+        {
+            try { m_window.AppWindow().SetIcon(iconPath); } catch (...) { }
+        }
+
+        BuildUi();
+
+        m_timer = DispatcherTimer();
+        m_timer.Interval(std::chrono::milliseconds(500));
+        m_timer.Tick([this](auto const&, auto const&) { OnRecordingTick(); });
+
+        m_busyTimer = DispatcherTimer();
+        m_busyTimer.Interval(std::chrono::milliseconds(350));
+        m_busyTimer.Tick([this](auto const&, auto const&)
+        {
+            m_busyPhase = (m_busyPhase + 1) % 4;
+            m_busyText.Text(winrt::hstring(
+                m_busyBase + std::wstring(static_cast<size_t>(m_busyPhase), L'.')));
+        });
+
+        m_countdownTimer = DispatcherTimer();
+        m_countdownTimer.Interval(std::chrono::milliseconds(1000));
+        m_countdownTimer.Tick([this](auto const&, auto const&) { OnCountdownTick(); });
+
+        m_window.Closed([this](auto const&, auto const&)
+        {
+            m_shuttingDown = true;
+            StopRecording(false);
+            StopWebcam();
+            StopPreview();
+            if (m_controller)
+                m_controller->Stop();
+        });
+
+        m_window.Activated([this](auto const&, WindowActivatedEventArgs const& args)
+        {
+            m_isActive = args.WindowActivationState() != WindowActivationState::Deactivated;
+            if (!m_isActive)
+            {
+                if (!m_recording)
+                {
+                    StopPreview();
+                    TrimMemory();
+                }
+            }
+            else if (!m_recording)
+            {
+                StartPreview();
+            }
+        });
+
+        m_window.VisibilityChanged([this](auto const&, WindowVisibilityChangedEventArgs const& args)
+        {
+            if (!args.Visible())
+            {
+                if (!m_recording)
+                {
+                    StopPreview();
+                    TrimMemory();
+                }
+            }
+            else if (m_isActive && !m_recording)
+            {
+                StartPreview();
+            }
+        });
+    }
+
+    MainWindow::~MainWindow()
+    {
+        m_shuttingDown = true;
+        StopRecording(false);
+        StopWebcam();
+        StopPreview();
+        if (m_controller)
+            m_controller->Stop();
+    }
+
+    void MainWindow::Show()
+    {
+        m_window.Activate();
+
+        auto titleBar = m_window.AppWindow().TitleBar();
+        if (titleBar)
+        {
+            auto background = winrt::Windows::UI::Color{ 255, 15, 11, 24 };
+            auto foreground = winrt::Windows::UI::Color{ 255, 241, 236, 250 };
+            titleBar.BackgroundColor(background);
+            titleBar.ForegroundColor(foreground);
+            titleBar.ButtonBackgroundColor(background);
+            titleBar.ButtonForegroundColor(foreground);
+            titleBar.ButtonHoverBackgroundColor(winrt::Windows::UI::Color{ 255, 46, 34, 66 });
+            titleBar.ButtonHoverForegroundColor(foreground);
+            titleBar.ButtonPressedBackgroundColor(winrt::Windows::UI::Color{ 255, 60, 45, 86 });
+            titleBar.ButtonPressedForegroundColor(foreground);
+        }
+
+        // Fit the window to the work area and center it, so the start button is
+        // never below the taskbar on short screens.
+        auto display = winrt::Microsoft::UI::Windowing::DisplayArea::GetFromWindowId(
+            m_window.AppWindow().Id(),
+            winrt::Microsoft::UI::Windowing::DisplayAreaFallback::Primary);
+        auto work = display.WorkArea();
+        auto workWidth = static_cast<int>(work.Width);
+        auto workHeight = static_cast<int>(work.Height);
+        // The layout is designed at 480 DIP; this window size lets it render
+        // at 100 % instead of shrinking it, which made the menu look tiny.
+        auto width = std::clamp(static_cast<int>(workWidth * 0.30), 540, 900);
+        auto height = std::min(1040, std::max(560, workHeight - 8));
+        auto x = static_cast<int>(work.X) + (workWidth - width) / 2;
+        auto y = static_cast<int>(work.Y) + (workHeight - height) / 2;
+        m_window.AppWindow().MoveAndResize({ x, y, width, height });
+
+        LoadMicrophones();
+        LoadSources();
+        if (m_settings->webcamEnabled)
+            StartWebcam();
+
+        // Diagnostic: which transcription tools this installation will use.
+        {
+            auto engine = FindTranscriptionEngine();
+            Log(L"Transcription: ffmpeg=" + engine.ffmpeg +
+                L" whisper=" + engine.whisper + L" model=" + engine.model);
+        }
+    }
+
+    void MainWindow::BuildUi()
+    {
+        auto root = Grid();
+        root.RequestedTheme(ElementTheme::Dark);
+        root.Background(Brush(15, 11, 24));
+        root.Margin(Thickness{ 16, 16, 16, 16 });
+        root.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
+        root.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
+        root.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
+
+        // ---------------------------------------------------------------- header
+        auto header = Grid();
+        header.Margin(Thickness{ 2, 0, 0, 6 });
+        header.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Auto }));
+        header.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
+        header.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Auto }));
+        header.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
+        header.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
+
+        auto brand = StackPanel();
+        brand.Orientation(Orientation::Horizontal);
+        brand.Spacing(10);
+
+        auto logoPath = FindAsset(L"recrec.png");
+        if (logoPath.empty())
+            logoPath = FindAsset(L"logo.png");
+        auto logo = Image();
+        logo.Width(34);
+        logo.Height(34);
+        logo.Stretch(Stretch::Uniform);
+        if (!logoPath.empty())
+        {
+            auto uriText = L"file:///" + logoPath;
+            std::replace(uriText.begin(), uriText.end(), L'\\', L'/');
+            winrt::Microsoft::UI::Xaml::Media::Imaging::BitmapImage bitmap;
+            bitmap.UriSource(winrt::Windows::Foundation::Uri(uriText));
+            logo.Source(bitmap);
+        }
+        else
+        {
+            logo.Visibility(Visibility::Collapsed);
+        }
+        brand.Children().Append(logo);
+
+        auto appTitle = Label(L"recrec", 22, Brush(241, 236, 250));
+        appTitle.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+        appTitle.VerticalAlignment(VerticalAlignment::Center);
+        brand.Children().Append(appTitle);
+        header.Children().Append(brand);
+
+        auto infoButton = Button();
+        infoButton.Width(34);
+        infoButton.Height(34);
+        infoButton.Padding(Thickness{ 0, 0, 0, 0 });
+        infoButton.CornerRadius(CornerRadius{ 8 });
+        infoButton.Background(Brush(46, 34, 66));
+        infoButton.Foreground(Brush(241, 236, 250));
+        infoButton.BorderThickness(Thickness{ 0, 0, 0, 0 });
+        {
+            auto icon = FontIcon();
+            icon.Glyph(L"\uE946");
+            icon.FontFamily(FontFamily(L"Segoe MDL2 Assets"));
+            icon.FontSize(16);
+            infoButton.Content(icon);
+        }
+        ToolTipService::SetToolTip(infoButton, box_value(winrt::hstring(
+            Tr(L"Info", L"Informaci\u00f3n"))));
+        infoButton.Click([this](auto const&, RoutedEventArgs const&) { ShowInfo(); });
+        auto refreshButton = Button();
+        refreshButton.Width(34);
+        refreshButton.Height(34);
+        refreshButton.Padding(Thickness{ 0, 0, 0, 0 });
+        refreshButton.CornerRadius(CornerRadius{ 8 });
+        refreshButton.Background(Brush(46, 34, 66));
+        refreshButton.Foreground(Brush(241, 236, 250));
+        refreshButton.BorderThickness(Thickness{ 0, 0, 0, 0 });
+        {
+            auto icon = FontIcon();
+            icon.Glyph(L"\uE72C");
+            icon.FontFamily(FontFamily(L"Segoe MDL2 Assets"));
+            icon.FontSize(16);
+            refreshButton.Content(icon);
+        }
+        ToolTipService::SetToolTip(refreshButton, box_value(winrt::hstring(
+            Tr(L"Refresh sources", L"Actualizar fuentes"))));
+        refreshButton.Click([this](auto const&, RoutedEventArgs const&) { ChooseSource(); });
+
+        m_updateButton = Button();
+        m_updateButton.Width(34);
+        m_updateButton.Height(34);
+        m_updateButton.Padding(Thickness{ 0, 0, 0, 0 });
+        m_updateButton.CornerRadius(CornerRadius{ 8 });
+        m_updateButton.Background(Brush(46, 34, 66));
+        m_updateButton.Foreground(Brush(241, 236, 250));
+        m_updateButton.BorderThickness(Thickness{ 0, 0, 0, 0 });
+        {
+            auto icon = FontIcon();
+            icon.Glyph(L"\uE777");
+            icon.FontFamily(FontFamily(L"Segoe MDL2 Assets"));
+            icon.FontSize(16);
+            m_updateButton.Content(icon);
+        }
+        ToolTipService::SetToolTip(m_updateButton, box_value(winrt::hstring(
+            Tr(L"Check for updates", L"Buscar actualizaciones") + L" (" +
+                Updater::CurrentVersion() + L")")));
+        m_updateButton.Click([this](auto const&, RoutedEventArgs const&) { CheckForUpdates(); });
+
+        auto headerButtons = StackPanel();
+        headerButtons.Orientation(Orientation::Horizontal);
+        headerButtons.Spacing(6);
+        headerButtons.Children().Append(refreshButton);
+        headerButtons.Children().Append(m_updateButton);
+        headerButtons.Children().Append(infoButton);
+        Grid::SetColumn(headerButtons, 2);
+        header.Children().Append(headerButtons);
+        root.Children().Append(header);
+
+        // --------------------------------------------------------------- sources
+        auto left = Grid();
+        left.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
+        left.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
+        left.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
+        left.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
+
+        auto title = Label(Tr(L"SOURCES", L"FUENTES"), 11.5, Brush(169, 156, 194));
+        title.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+        left.Children().Append(title);
+
+        m_kindBox = ComboBox();
+        m_kindBox.Visibility(Visibility::Collapsed);
+        m_kindBox.Margin(Thickness{ 0, 8, 0, 0 });
+        m_kindBox.Items().Append(box_value(winrt::hstring(Tr(L"Displays", L"Pantallas"))));
+        m_kindBox.Items().Append(box_value(winrt::hstring(Tr(L"Applications & windows", L"Aplicaciones y ventanas"))));
+        m_kindBox.Items().Append(box_value(winrt::hstring(Tr(L"Browser tabs", L"Pesta\u00f1as del navegador"))));
+        m_kindBox.Items().Append(box_value(winrt::hstring(Tr(L"Screen region", L"Región de pantalla"))));
+        // Always start on the full screen: that is the 1:1 recording of the
+        // display (1920 x 1080 here). Picking a window/tab is an explicit
+        // action through "Choose source...".
+        m_kindBox.SelectedIndex(0);
+        m_kindBox.SelectionChanged([this](auto const&, auto const&)
+        {
+            m_settings->lastSourceKind = m_kindBox.SelectedIndex();
+            m_settings->Save();
+            LoadSources();
+        });
+
+        m_sourceList = ListView();
+        m_sourceList.Height(34);
+        m_sourceList.Margin(Thickness{ 0, 8, 0, 0 });
+        {
+            auto resources = m_sourceList.Resources();
+            resources.Insert(box_value(L"ListViewItemBackgroundSelected"),
+                Brush(139, 92, 246));
+            resources.Insert(box_value(L"ListViewItemBackgroundSelectedPointerOver"),
+                Brush(157, 112, 250));
+            resources.Insert(box_value(L"ListViewItemBackgroundSelectedPressed"),
+                Brush(120, 76, 226));
+            resources.Insert(box_value(L"ListViewItemForegroundSelected"),
+                Brush(18, 10, 34));
+            resources.Insert(box_value(L"ListViewItemSelectionIndicatorBrush"),
+                Brush(139, 92, 246));
+        }
+        m_sourceList.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
+        {
+            m_selected = m_sourceList.SelectedIndex();
+            RefreshResolutionOptions();
+            UpdatePreviewHeight();
+            if (m_recording)
+                return;
+
+            if (m_selected >= 0 && m_selected < static_cast<int>(m_sources.size()))
+                StartPreview();
+            else
+                StopPreview();
+        });
+
+        // A Grid (not a horizontal StackPanel) so the button stretches to the
+        // full width of the sources card.
+        auto sourceButtons = Grid();
+        sourceButtons.Margin(Thickness{ 0, 10, 0, 0 });
+
+        m_regionButton = Button();
+        m_regionButton.Content(box_value(winrt::hstring(
+            Tr(L"Select region", L"Seleccionar región"))));
+        m_regionButton.Visibility(Visibility::Collapsed);
+        m_regionButton.Click([this](auto const&, RoutedEventArgs const&) { SelectRegion(); });
+        m_regionButton.Visibility(Visibility::Collapsed);
+
+        m_sourceLabel = Label(Tr(L"No source selected", L"Ninguna fuente seleccionada"),
+            13, Brush(241, 236, 250));
+        m_sourceLabel.Visibility(Visibility::Collapsed);
+
+        auto chooseButton = Button();
+        chooseButton.HorizontalAlignment(HorizontalAlignment::Stretch);
+        chooseButton.Height(38);
+        chooseButton.Content(box_value(winrt::hstring(
+            Tr(L"Choose source...", L"Elegir fuente..."))));
+        chooseButton.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            SourceInfo source;
+            bool region = false;
+            if (!SourcePicker::Pick(GetActiveWindow(), source, region))
+                return;
+            if (region)
+            {
+                SelectRegion();
+                return;
+            }
+            m_sources.clear();
+            m_sources.push_back(source);
+            m_selected = 0;
+            RefreshResolutionOptions();
+            UpdateSourceLabel();
+            // The picker hid the main window while capturing thumbnails; bring
+            // it back to the front instead of leaving it behind other windows.
+            m_window.Activate();
+            if (!m_recording)
+                StartPreview();
+        });
+        sourceButtons.Children().Append(chooseButton);
+
+
+        Grid::SetRow(sourceButtons, 3);
+        left.Children().Append(sourceButtons);
+
+        auto sourcesCard = Card(left);
+        Grid::SetRow(sourcesCard, 1);
+        root.Children().Append(sourcesCard);
+
+        // --------------------------------------------------------------- content
+        auto right = Grid();
+        right.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
+        right.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
+        right.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
+        Grid::SetRow(right, 2);
+        root.Children().Append(right);
+
+        auto previewGrid = Grid();
+        m_previewPanel = SwapChainPanel();
+        m_previewPanel.HorizontalAlignment(HorizontalAlignment::Stretch);
+        m_previewPanel.VerticalAlignment(VerticalAlignment::Stretch);
+        m_previewPanel.Loaded([this](auto const&, RoutedEventArgs const&)
+        {
+            if (!m_preview)
+                return;
+            m_preview->Attach(m_previewPanel);
+            m_preview->Resize(m_previewPanel.ActualWidth(), m_previewPanel.ActualHeight());
+        });
+        m_previewPanel.SizeChanged([this](auto const&, SizeChangedEventArgs const& args)
+        {
+            if (m_preview)
+                m_preview->Resize(args.NewSize().Width, args.NewSize().Height);
+            UpdatePreviewHeight();
+        });
+        previewGrid.Children().Append(m_previewPanel);
+
+        m_previewMessage = Label(Tr(L"Select a source", L"Selecciona una fuente"), 13, Brush(169, 156, 194));
+        m_previewMessage.HorizontalAlignment(HorizontalAlignment::Center);
+        m_previewMessage.VerticalAlignment(VerticalAlignment::Center);
+        previewGrid.Children().Append(m_previewMessage);
+
+        m_countdownText = Label(L"", 64, Brush(139, 92, 246));
+        m_countdownText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
+        m_countdownText.HorizontalAlignment(HorizontalAlignment::Center);
+        m_countdownText.VerticalAlignment(VerticalAlignment::Center);
+        m_countdownText.Visibility(Visibility::Collapsed);
+        m_countdownText.IsHitTestVisible(false);
+        previewGrid.Children().Append(m_countdownText);
+
+        m_busyOverlay = Grid();
+        m_busyOverlay.Background(Brush(15, 11, 24, 220));
+        m_busyOverlay.Visibility(Visibility::Collapsed);
+        auto busyStack = StackPanel();
+        busyStack.HorizontalAlignment(HorizontalAlignment::Center);
+        busyStack.VerticalAlignment(VerticalAlignment::Center);
+        busyStack.Spacing(8);
+        m_busyIcon = Label(L"\u23F3", 26, Brush(139, 92, 246));
+        m_busyIcon.HorizontalAlignment(HorizontalAlignment::Center);
+        busyStack.Children().Append(m_busyIcon);
+        m_busyText = Label(L"", 12, Brush(241, 236, 250));
+        m_busyText.HorizontalAlignment(HorizontalAlignment::Center);
+        busyStack.Children().Append(m_busyText);
+        m_busyOverlay.Children().Append(busyStack);
+        previewGrid.Children().Append(m_busyOverlay);
+
+        m_previewCard = Card(previewGrid);
+        m_previewCard.Height(260);
+        // 5 px on each side: total width = preview width + 10 px.
+        m_previewCard.Padding(Thickness{ 5, 10, 5, 10 });
+        right.Children().Append(m_previewCard);
+
+        // ------------------------------------------------------- inline settings
+        auto settingsPanel = StackPanel();
+        settingsPanel.Spacing(3);
+
+        // PROFILE -----------------------------------------------------------
+        auto profileSection = MakeSection(Tr(L"LANGUAGE", L"IDIOMA"));
+        m_profileBox = ComboBox();
+        m_profileBox.HorizontalAlignment(HorizontalAlignment::Stretch);
+        m_profileBox.Items().Append(box_value(winrt::hstring(
+            Tr(L"Recommended (this PC)", L"Recomendado (para este PC)"))));
+        m_profileBox.Items().Append(box_value(winrt::hstring(
+            Tr(L"Maximum performance", L"Máximo rendimiento"))));
+        m_profileBox.Items().Append(box_value(winrt::hstring(
+            Tr(L"Maximum quality", L"Máxima calidad"))));
+        m_profileBox.Items().Append(box_value(winrt::hstring(
+            Tr(L"Custom", L"Personalizado"))));
+        m_profileBox.SelectedIndex(DeriveProfile());
+        m_profileBox.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
+        {
+            if (m_suppressSettings)
+                return;
+            ApplyProfile(m_profileBox.SelectedIndex());
+        });
+        m_profileBox.Visibility(Visibility::Collapsed);
+
+        auto languageStack = StackPanel();
+        languageStack.Spacing(3);
+        languageStack.Children().Append(Label(
+            Tr(L"Language", L"Idioma"), 10.5, Brush(169, 156, 194)));
+        m_languageBox = ComboBox();
+        m_languageBox.HorizontalAlignment(HorizontalAlignment::Stretch);
+        m_languageBox.Items().Append(box_value(L"English"));
+        m_languageBox.Items().Append(box_value(L"Espa\u00f1ol"));
+        m_languageBox.SelectedIndex(m_settings->language == L"es" ? 1 : 0);
+        m_languageBox.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
+        {
+            if (m_suppressSettings)
+                return;
+            auto language = m_languageBox.SelectedIndex() == 1 ? L"es" : L"en";
+            if (m_settings->language == language)
+                return;
+            m_settings->language = language;
+            m_settings->Save();
+            SetStatus(Tr(L"Restart to apply language", L"Reinicia para aplicar el idioma"));
+        });
+        languageStack.Children().Append(m_languageBox);
+        profileSection.Content.Children().Append(languageStack);
+        settingsPanel.Children().Append(profileSection.Box);
+
+        // VIDEO -------------------------------------------------------------
+        auto videoSection = MakeSection(Tr(L"VIDEO", L"VÍDEO"));
+        auto videoRow = Grid();
+        videoRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
+        videoRow.ColumnDefinitions().Append(Col(GridLength{ 8, GridUnitType::Pixel }));
+        videoRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
+
+        auto resolutionStack = StackPanel();
+        resolutionStack.Spacing(3);
+        resolutionStack.Children().Append(Label(
+            Tr(L"Resolution", L"Resolución"), 10.5, Brush(169, 156, 194)));
+        m_resolutionBox = ComboBox();
+        m_resolutionBox.HorizontalAlignment(HorizontalAlignment::Stretch);
+        m_resolutionBox.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
+        {
+            if (m_suppressSettings)
+                return;
+            auto index = m_resolutionBox.SelectedIndex();
+            if (index >= 0 && index < static_cast<int>(m_resolutionHeights.size()))
+            {
+                m_settings->outputHeight = m_resolutionHeights[index];
+                m_settings->Save();
+                MarkCustomProfile();
+                SetStatus(Tr(L"Settings saved", L"Ajustes guardados"));
+            }
+        });
+        resolutionStack.Children().Append(m_resolutionBox);
+        videoRow.Children().Append(resolutionStack);
+
+        auto fpsStack = StackPanel();
+        fpsStack.Spacing(3);
+        Grid::SetColumn(fpsStack, 2);
+        fpsStack.Children().Append(Label(Tr(L"FPS", L"FPS"), 10.5, Brush(169, 156, 194)));
+        m_fpsBox = ComboBox();
+        m_fpsBox.HorizontalAlignment(HorizontalAlignment::Stretch);
+        int const fpsValues[] = { 5, 10, 15, 30, 60 };
+        for (int fps : fpsValues)
+            m_fpsBox.Items().Append(box_value(winrt::hstring(
+                std::to_wstring(fps) + L" fps")));
+        int fpsSelected = 0;
+        for (int i = 0; i < static_cast<int>(std::size(fpsValues)); ++i)
+        {
+            if (fpsValues[i] == m_settings->fps)
+            {
+                fpsSelected = i;
+                break;
+            }
+        }
+        m_fpsBox.SelectedIndex(fpsSelected);
+        m_fpsBox.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
+        {
+            if (m_suppressSettings)
+                return;
+            static int const values[] = { 5, 10, 15, 30, 60 };
+            auto index = m_fpsBox.SelectedIndex();
+            if (index >= 0 && index < static_cast<int>(std::size(values)))
+            {
+                m_settings->fps = values[index];
+                m_settings->Save();
+                MarkCustomProfile();
+                SetStatus(Tr(L"Settings saved", L"Ajustes guardados"));
+            }
+        });
+        fpsStack.Children().Append(m_fpsBox);
+        videoRow.Children().Append(fpsStack);
+        videoSection.Content.Children().Append(videoRow);
+
+        auto qualityRow = Grid();
+        qualityRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
+        qualityRow.ColumnDefinitions().Append(Col(GridLength{ 8, GridUnitType::Pixel }));
+        qualityRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
+
+        auto qualityStack = StackPanel();
+        qualityStack.Spacing(3);
+        Grid::SetColumn(qualityStack, 0);
+        qualityStack.Children().Append(Label(
+            Tr(L"Quality", L"Calidad"), 10.5, Brush(169, 156, 194)));
+        m_qualityBox = ComboBox();
+        m_qualityBox.HorizontalAlignment(HorizontalAlignment::Stretch);
+        m_qualityBox.Items().Append(box_value(L"Ligera - 1,5 Mbps"));
+        m_qualityBox.Items().Append(box_value(L"Normal - 3 Mbps"));
+        m_qualityBox.Items().Append(box_value(L"Alta - 6 Mbps"));
+        m_qualityBox.Items().Append(box_value(L"M\u00e1xima - 12 Mbps"));
+        static int const qualityBitrates[] = { 1'500'000, 3'000'000, 6'000'000, 12'000'000 };
+        int qualitySelected = 2;
+        int bestDistance = std::abs(m_settings->bitrate - qualityBitrates[2]);
+        for (int i = 0; i < static_cast<int>(std::size(qualityBitrates)); ++i)
+        {
+            auto distance = std::abs(m_settings->bitrate - qualityBitrates[i]);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                qualitySelected = i;
+            }
+        }
+        m_qualityBox.SelectedIndex(qualitySelected);
+        m_qualityBox.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
+        {
+            if (m_suppressSettings)
+                return;
+            auto index = m_qualityBox.SelectedIndex();
+            if (index >= 0 && index < static_cast<int>(std::size(qualityBitrates)))
+            {
+                m_settings->bitrate = qualityBitrates[index];
+                m_settings->Save();
+                MarkCustomProfile();
+                UpdateSizeHint();
+                SetStatus(Tr(L"Settings saved", L"Ajustes guardados"));
+            }
+        });
+        qualityStack.Children().Append(m_qualityBox);
+        qualityRow.Children().Append(qualityStack);
+
+        auto codecStack = StackPanel();
+        codecStack.Spacing(3);
+        Grid::SetColumn(codecStack, 2);
+        codecStack.Children().Append(Label(
+            Tr(L"Format", L"Formato"), 10.5, Brush(169, 156, 194)));
+        m_codecBox = ComboBox();
+        m_codecBox.HorizontalAlignment(HorizontalAlignment::Stretch);
+        m_codecBox.Items().Append(box_value(winrt::hstring(
+            Tr(L"H.264 (compatible)", L"H.264 (compatible)"))));
+        m_codecBox.Items().Append(box_value(winrt::hstring(
+            Tr(L"HEVC (smaller)", L"HEVC (m\u00e1s ligero)"))));
+        m_codecBox.SelectedIndex(m_settings->codec == L"hevc" ? 1 : 0);
+        m_codecBox.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
+        {
+            if (m_suppressSettings)
+                return;
+            m_settings->codec = m_codecBox.SelectedIndex() == 1 ? L"hevc" : L"h264";
+            m_settings->Save();
+            UpdateSizeHint();
+            SetStatus(Tr(L"Settings saved", L"Ajustes guardados"));
+        });
+        ToolTipService::SetToolTip(m_codecBox, box_value(winrt::hstring(Tr(
+            L"HEVC files are ~40% smaller. They need Windows 11 or the HEVC Video Extension on Windows 10.",
+            L"HEVC ocupa ~40% menos. Necesita Windows 11 o la extensión HEVC en Windows 10."))));
+        codecStack.Children().Append(m_codecBox);
+        qualityRow.Children().Append(codecStack);
+        videoSection.Content.Children().Append(qualityRow);
+
+        m_sizeHint = TextBlock();
+        m_sizeHint.FontSize(10.5);
+        m_sizeHint.Opacity(0.8);
+        m_sizeHint.Margin(Thickness{ 0, 2, 0, 0 });
+        videoSection.Content.Children().Append(m_sizeHint);
+        UpdateSizeHint();
+        settingsPanel.Children().Append(videoSection.Box);
+
+        // RECORDING ---------------------------------------------------------
+        auto recordingSection = MakeSection(Tr(L"RECORDING", L"GRABACIÓN"));
+        auto recordingRow = Grid();
+        recordingRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
+        recordingRow.ColumnDefinitions().Append(Col(GridLength{ 8, GridUnitType::Pixel }));
+        recordingRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
+
+        auto countdownStack = StackPanel();
+        countdownStack.Spacing(3);
+        countdownStack.Children().Append(Label(
+            Tr(L"Countdown", L"Cuenta atrás"), 10.5, Brush(169, 156, 194)));
+        auto countdownLine = StackPanel();
+        countdownLine.Orientation(Orientation::Horizontal);
+        countdownLine.Spacing(6);
+        m_countdownBox = ComboBox();
+        m_countdownBox.Width(110);
+        m_countdownBox.Items().Append(box_value(winrt::hstring(
+            Tr(L"No countdown", L"Sin cuenta"))));
+        m_countdownBox.Items().Append(box_value(L"3 s"));
+        m_countdownBox.Items().Append(box_value(L"5 s"));
+        m_countdownBox.Items().Append(box_value(L"10 s"));
+        m_countdownBox.Items().Append(box_value(winrt::hstring(
+            Tr(L"Custom", L"Personalizada"))));
+        int countdownSelected = 0;
+        if (m_settings->countdownSeconds == 3)
+            countdownSelected = 1;
+        else if (m_settings->countdownSeconds == 5)
+            countdownSelected = 2;
+        else if (m_settings->countdownSeconds == 10)
+            countdownSelected = 3;
+        else if (m_settings->countdownSeconds > 0)
+            countdownSelected = 4;
+        m_countdownBox.SelectedIndex(countdownSelected);
+
+        m_countdownCustom = Slider();
+        m_countdownCustom.Width(90);
+        m_countdownCustom.Minimum(1);
+        m_countdownCustom.Maximum(60);
+        m_countdownCustom.StepFrequency(1);
+        m_countdownCustom.Value(
+            m_settings->countdownSeconds > 0 ? m_settings->countdownSeconds : 5);
+        m_countdownCustom.Visibility(
+            countdownSelected == 4 ? Visibility::Visible : Visibility::Collapsed);
+
+        m_countdownValue = Label(
+            std::to_wstring(m_settings->countdownSeconds > 0
+                ? m_settings->countdownSeconds : 5) + L" s",
+            10.5, Brush(169, 156, 194));
+        m_countdownValue.Visibility(
+            countdownSelected == 4 ? Visibility::Visible : Visibility::Collapsed);
+
+        m_countdownBox.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
+        {
+            if (m_suppressSettings)
+                return;
+            static int const values[] = { 0, 3, 5, 10 };
+            auto index = m_countdownBox.SelectedIndex();
+            if (index == 4)
+            {
+                m_countdownCustom.Visibility(Visibility::Visible);
+                m_countdownValue.Visibility(Visibility::Visible);
+                m_settings->countdownSeconds =
+                    static_cast<int>(m_countdownCustom.Value());
+                m_countdownValue.Text(winrt::hstring(std::to_wstring(
+                    m_settings->countdownSeconds) + L" s"));
+            }
+            else if (index >= 0 && index < 4)
+            {
+                m_countdownCustom.Visibility(Visibility::Collapsed);
+                m_countdownValue.Visibility(Visibility::Collapsed);
+                m_settings->countdownSeconds = values[index];
+            }
+            m_settings->Save();
+        });
+
+        m_countdownCustom.ValueChanged([this](auto const&, auto const& args)
+        {
+            if (m_suppressSettings || m_countdownBox.SelectedIndex() != 4)
+                return;
+            m_settings->countdownSeconds = static_cast<int>(args.NewValue());
+            m_countdownValue.Text(winrt::hstring(std::to_wstring(
+                m_settings->countdownSeconds) + L" s"));
+            m_settings->Save();
+        });
+
+        countdownLine.Children().Append(m_countdownBox);
+        countdownLine.Children().Append(m_countdownCustom);
+        countdownLine.Children().Append(m_countdownValue);
+        countdownStack.Children().Append(countdownLine);
+        recordingRow.Children().Append(countdownStack);
+
+        auto hudStack = StackPanel();
+        hudStack.Spacing(3);
+        Grid::SetColumn(hudStack, 2);
+        hudStack.Children().Append(Label(
+            Tr(L"Floating control", L"Control flotante"), 10.5, Brush(169, 156, 194)));
+        m_showHudBox = CheckBox();
+        m_showHudBox.Content(box_value(winrt::hstring(
+            Tr(L"Show HUD", L"Mostrar HUD"))));
+        m_showHudBox.IsChecked(m_settings->showHud);
+        m_showHudBox.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            auto checked = m_showHudBox.IsChecked();
+            m_settings->showHud = checked ? checked.Value() : true;
+            m_settings->Save();
+            if (m_recording)
+            {
+                if (m_settings->showHud)
+                    ShowHud();
+                else
+                    HideHud();
+            }
+        });
+        hudStack.Children().Append(m_showHudBox);
+        recordingRow.Children().Append(hudStack);
+        recordingSection.Content.Children().Append(recordingRow);
+
+        auto checks = StackPanel();
+        checks.Orientation(Orientation::Horizontal);
+        checks.Spacing(12);
+        m_askNameBox = CheckBox();
+        m_askNameBox.Content(box_value(winrt::hstring(
+            Tr(L"Ask for filename", L"Preguntar nombre"))));
+        m_askNameBox.IsChecked(m_settings->askFileName);
+        m_askNameBox.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            auto checked = m_askNameBox.IsChecked();
+            m_settings->askFileName = checked ? checked.Value() : false;
+            m_settings->Save();
+        });
+        checks.Children().Append(m_askNameBox);
+
+        m_webcamBox = CheckBox();
+        m_webcamBox.Content(box_value(winrt::hstring(
+            Tr(L"Webcam", L"C\u00e1mara web"))));
+        m_webcamBox.IsChecked(m_settings->webcamEnabled);
+        if (m_recordHudBox)
+            m_recordHudBox.IsChecked(m_settings->recordHud);
+        m_webcamBox.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            auto checked = m_webcamBox.IsChecked();
+            m_settings->webcamEnabled = checked ? checked.Value() : false;
+            m_settings->Save();
+            if (m_settings->webcamEnabled)
+                StartWebcam();
+            else
+                StopWebcam();
+        });
+        checks.Children().Append(m_webcamBox);
+
+        m_recordHudBox = CheckBox();
+        m_recordHudBox.Content(box_value(winrt::hstring(
+            Tr(L"Record HUD", L"Grabar HUD"))));
+        m_recordHudBox.IsChecked(m_settings->recordHud);
+        m_recordHudBox.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            auto checked = m_recordHudBox.IsChecked();
+            m_settings->recordHud = checked ? checked.Value() : false;
+            m_settings->Save();
+        });
+        checks.Children().Append(m_recordHudBox);
+        recordingSection.Content.Children().Append(checks);
+        settingsPanel.Children().Append(recordingSection.Box);
+
+        auto settingsCard = Card(settingsPanel);
+        Grid::SetRow(settingsCard, 1);
+        right.Children().Append(settingsCard);
+
+        auto bottom = StackPanel();
+        bottom.Spacing(4);
+        bottom.Margin(Thickness{ 0, 8, 0, 0 });
+        Grid::SetRow(bottom, 2);
+        right.Children().Append(bottom);
+
+        auto transcribeRow = StackPanel();
+        transcribeRow.Orientation(Orientation::Horizontal);
+        transcribeRow.Spacing(6);
+        transcribeRow.Margin(Thickness{ 0, 0, 0, 0 });
+
+        m_transcribeLanguage = ComboBox();
+        m_transcribeLanguage.Width(96);
+        m_transcribeLanguage.Items().Append(box_value(L"Espa\u00f1ol"));
+        m_transcribeLanguage.Items().Append(box_value(L"English"));
+        m_transcribeLanguage.SelectedIndex(1);
+        transcribeRow.Children().Append(m_transcribeLanguage);
+
+        m_transcribeButton = Button();
+        m_transcribeButton.Content(box_value(winrt::hstring(
+            Tr(L"Audio to text...", L"Audio a texto..."))));
+        m_transcribeButton.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            TranscribeAudioFile();
+        });
+        transcribeRow.Children().Append(m_transcribeButton);
+
+        auto openTexts = Button();
+        openTexts.Content(box_value(winrt::hstring(
+            Tr(L"Open texts", L"Abrir textos"))));
+        openTexts.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            auto folder = (std::filesystem::path(m_settings->outputDir).parent_path()
+                / L"transcriptions").wstring();
+            std::error_code error;
+            std::filesystem::create_directories(folder, error);
+            ShellExecuteW(nullptr, L"open", folder.c_str(),
+                nullptr, nullptr, SW_SHOWNORMAL);
+        });
+        transcribeRow.Children().Append(openTexts);
+        auto transcribeSection = MakeSection(Tr(L"TRANSCRIPTION", L"TRANSCRIPCIÓN"));
+        transcribeSection.Content.Children().Append(transcribeRow);
+
+        // Whisper is an optional component of the installer: when it is not
+        // installed the button stays disabled and this note explains why.
+        m_transcriptionReady = FindTranscriptionEngine().IsReady();
+        m_transcribeButton.IsEnabled(m_transcriptionReady);
+        m_transcribeLanguage.IsEnabled(m_transcriptionReady);
+        if (!m_transcriptionReady)
+        {
+            ToolTipService::SetToolTip(m_transcribeButton, box_value(winrt::hstring(Tr(
+                L"Local transcription is not installed.",
+                L"La transcripción local no está instalada."))));
+        }
+
+        m_transcribeHint = TextBlock();
+        m_transcribeHint.FontSize(11);
+        m_transcribeHint.TextWrapping(TextWrapping::Wrap);
+        m_transcribeHint.Margin(Thickness{ 0, 4, 0, 0 });
+        m_transcribeHint.Text(winrt::hstring(Tr(
+            L"Not installed: run the setup again and tick \"Whisper\".",
+            L"No instalado: vuelve a ejecutar el setup y marca \"Whisper\".")));
+        m_transcribeHint.Visibility(m_transcriptionReady ? Visibility::Collapsed : Visibility::Visible);
+        transcribeSection.Content.Children().Append(m_transcribeHint);
+
+        bottom.Children().Append(transcribeSection.Box);
+
+        auto micRow = Grid();
+        micRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
+        micRow.ColumnDefinitions().Append(Col(GridLength{ 190, GridUnitType::Pixel }));
+        m_systemAudioBox = CheckBox();
+        m_systemAudioBox.Content(box_value(winrt::hstring(
+            Tr(L"Computer audio", L"Audio del ordenador"))));
+        m_systemAudioBox.IsChecked(m_settings->systemAudio);
+        m_systemAudioBox.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            auto checked = m_systemAudioBox.IsChecked();
+            m_settings->systemAudio = checked ? checked.Value() : false;
+            m_settings->Save();
+        });
+        m_systemAudioBox.VerticalAlignment(VerticalAlignment::Center);
+        micRow.Children().Append(m_systemAudioBox);
+
+        m_micBox = ComboBox();
+        m_micBox.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
+        {
+            auto index = m_micBox.SelectedIndex();
+            if (index >= 0 && index < static_cast<int>(m_micIds.size()))
+            {
+                m_settings->audioSource = m_micIds[index];
+                m_settings->Save();
+            }
+        });
+        Grid::SetColumn(m_micBox, 1);
+        micRow.Children().Append(m_micBox);
+        auto audioSection = MakeSection(Tr(L"AUDIO", L"AUDIO"));
+        audioSection.Content.Children().Append(micRow);
+        bottom.Children().Append(audioSection.Box);
+
+        auto outputRow = Grid();
+        outputRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
+        outputRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Auto }));
+        outputRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Auto }));
+        m_outputText = Label(L"", 11.5, Brush(241, 236, 250));
+        m_outputText.TextTrimming(TextTrimming::CharacterEllipsis);
+        m_outputText.VerticalAlignment(VerticalAlignment::Center);
+        outputRow.Children().Append(m_outputText);
+
+        auto change = Button();
+        change.Content(box_value(winrt::hstring(Tr(L"Change...", L"Cambiar..."))));
+        change.Margin(Thickness{ 8, 0, 0, 0 });
+        change.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            std::wstring chosen;
+            if (!PickFolder(m_settings->outputDir, chosen))
+                return;
+
+            m_settings->outputDir = chosen;
+            m_settings->Save();
+            UpdateOutputLabel();
+        });
+        Grid::SetColumn(change, 1);
+        outputRow.Children().Append(change);
+
+        auto open = Button();
+        open.Content(box_value(winrt::hstring(Tr(L"Open folder", L"Abrir carpeta"))));
+        open.Margin(Thickness{ 8, 0, 0, 0 });
+        open.Click([this](auto const&, RoutedEventArgs const&) { OpenOutputFolder(); });
+        Grid::SetColumn(open, 2);
+        outputRow.Children().Append(open);
+        auto outputSection = MakeSection(Tr(L"SAVE", L"GUARDAR"));
+        outputSection.Content.Children().Append(outputRow);
+        bottom.Children().Append(outputSection.Box);
+
+        m_startButton = Button();
+        m_startButton.Content(box_value(winrt::hstring(Tr(L"Start recording", L"Iniciar grabaci\u00f3n"))));
+        m_startButton.Height(48);
+        m_startButton.HorizontalAlignment(HorizontalAlignment::Stretch);
+        m_startButton.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+        m_startButton.FontSize(15);
+        m_startButton.Background(Brush(139, 92, 246));
+        m_startButton.Foreground(Brush(18, 10, 34));
+        m_startButton.Click([this](auto const&, RoutedEventArgs const&) { ToggleRecording(); });
+        bottom.Children().Append(m_startButton);
+
+        m_statusText = Label(Tr(L"Ready", L"Listo"), 11.5, Brush(169, 156, 194));
+        bottom.Children().Append(m_statusText);
+
+        // The window can be shorter than the content on small screens, so the
+        // whole layout scrolls instead of hiding the start button off-screen.
+
+        // Fixed design width + Viewbox: the menu renders at 100 % whenever the
+        // window is large enough and scales down only when it is not. The
+        // height comes from the content, so no empty band is left at the end.
+        root.Width(480);
+        auto viewbox = Viewbox();
+        viewbox.Stretch(Stretch::Uniform);
+        viewbox.StretchDirection(StretchDirection::DownOnly);
+        viewbox.HorizontalAlignment(HorizontalAlignment::Center);
+        viewbox.VerticalAlignment(VerticalAlignment::Center);
+        viewbox.Child(root);
+        m_window.Content(viewbox);
+        UpdateOutputLabel();
+        SyncSettingsControls();
+        RefreshResolutionOptions();
+    }
+
+    void MainWindow::LoadSources()
+    {
+        const int kind = m_kindBox.SelectedIndex();
+        const bool displays = kind == 0;
+        const bool tabs = kind == 2;
+        const bool region = kind == 3;
+        if (m_regionButton)
+            m_regionButton.Visibility(region ? Visibility::Visible : Visibility::Collapsed);
+        StopPreview();
+
+        if (region)
+        {
+            m_sources.clear();
+            if (m_settings->regionW >= 16 && m_settings->regionH >= 16)
+            {
+                RECT selected{
+                    m_settings->regionX,
+                    m_settings->regionY,
+                    m_settings->regionX + m_settings->regionW,
+                    m_settings->regionY + m_settings->regionH };
+                POINT center{
+                    (selected.left + selected.right) / 2,
+                    (selected.top + selected.bottom) / 2 };
+                auto monitor = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
+                MONITORINFO info{};
+                info.cbSize = sizeof(info);
+                if (GetMonitorInfoW(monitor, &info))
+                {
+                    RECT clipped{};
+                    IntersectRect(&clipped, &selected, &info.rcMonitor);
+                    if (clipped.right - clipped.left >= 16 &&
+                        clipped.bottom - clipped.top >= 16)
+                    {
+                        SourceInfo source;
+                        source.kind = SourceKind::Region;
+                        source.title = Tr(L"Region", L"Region") + L" " +
+                            std::to_wstring(clipped.right - clipped.left) + L"x" +
+                            std::to_wstring(clipped.bottom - clipped.top);
+                        source.subtitle = std::to_wstring(clipped.left) + L", " +
+                            std::to_wstring(clipped.top);
+                        source.monitor = monitor;
+                        source.width = clipped.right - clipped.left;
+                        source.height = clipped.bottom - clipped.top;
+                        source.cropX = clipped.left - info.rcMonitor.left;
+                        source.cropY = clipped.top - info.rcMonitor.top;
+                        source.cropW = source.width;
+                        source.cropH = source.height;
+                        m_sources.push_back(std::move(source));
+                    }
+                }
+            }
+        }
+        else
+        {
+            m_sources = displays
+                ? SourceEnumerator::EnumerateDisplays()
+                : (tabs ? SourceEnumerator::EnumerateTabs()
+                        : SourceEnumerator::EnumerateWindows());
+        }
+
+        m_sourceList.Items().Clear();
+        for (auto const& source : m_sources)
+        {
+            auto text = source.title;
+            if (!source.subtitle.empty())
+                text += L"  -  " + source.subtitle;
+            m_sourceList.Items().Append(box_value(winrt::hstring(text)));
+        }
+
+        m_selected = -1;
+        if (!m_sources.empty())
+            m_sourceList.SelectedIndex(0);
+        else
+        {
+            SetStatus(region
+                ? Tr(L"Select a screen region", L"Selecciona una región de pantalla")
+                : (displays
+                    ? Tr(L"No displays found", L"No se encontraron pantallas")
+                    : (tabs
+                        ? Tr(L"No browser tabs found", L"No se encontraron pesta\u00f1as")
+                        : Tr(L"No windows found", L"No se encontraron ventanas"))));
+            m_previewMessage.Text(region
+                ? Tr(L"Select a screen region", L"Selecciona una región de pantalla")
+                : Tr(L"No sources", L"Sin fuentes"));
+            m_previewMessage.Visibility(Visibility::Visible);
+        }
+        RefreshResolutionOptions();
+    }
+
+    void MainWindow::SelectRegion()
+    {
+        StopPreview();
+        RECT selected{};
+        if (!RegionSelector::Select(GetActiveWindow(), selected))
+        {
+            StartPreview();
+            return;
+        }
+
+        POINT center{
+            (selected.left + selected.right) / 2,
+            (selected.top + selected.bottom) / 2 };
+        auto monitor = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        if (!GetMonitorInfoW(monitor, &info))
+            return;
+
+        RECT clipped{};
+        if (!IntersectRect(&clipped, &selected, &info.rcMonitor) ||
+            clipped.right - clipped.left < 16 ||
+            clipped.bottom - clipped.top < 16)
+            return;
+
+        m_settings->regionX = clipped.left;
+        m_settings->regionY = clipped.top;
+        m_settings->regionW = clipped.right - clipped.left;
+        m_settings->regionH = clipped.bottom - clipped.top;
+        m_settings->Save();
+        // Select the region kind (the SelectionChanged handler reloads the
+        // source list, building the region source).
+        if (m_kindBox.SelectedIndex() != 3)
+            m_kindBox.SelectedIndex(3);
+        else
+            LoadSources();
+    }
+
+    void MainWindow::SyncSettingsControls()
+    {
+        if (!m_fpsBox || !m_languageBox)
+            return;
+
+        m_suppressSettings = true;
+
+        int const fpsValues[] = { 5, 10, 15, 30, 60 };
+        int fpsSelected = 0;
+        for (int i = 0; i < static_cast<int>(std::size(fpsValues)); ++i)
+        {
+            if (fpsValues[i] == m_settings->fps)
+            {
+                fpsSelected = i;
+                break;
+            }
+        }
+        m_fpsBox.SelectedIndex(fpsSelected);
+        m_languageBox.SelectedIndex(m_settings->language == L"es" ? 1 : 0);
+        int const qualityValues[] = { 1'500'000, 3'000'000, 6'000'000, 12'000'000 };
+        int qualitySelected = 1;
+        int bestDistance = std::abs(m_settings->bitrate - qualityValues[1]);
+        for (int i = 0; i < static_cast<int>(std::size(qualityValues)); ++i)
+        {
+            auto distance = std::abs(m_settings->bitrate - qualityValues[i]);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                qualitySelected = i;
+            }
+        }
+        m_qualityBox.SelectedIndex(qualitySelected);
+        if (m_codecBox)
+            m_codecBox.SelectedIndex(m_settings->codec == L"hevc" ? 1 : 0);
+        UpdateSizeHint();
+        if (m_profileBox)
+            m_profileBox.SelectedIndex(DeriveProfile());
+        m_askNameBox.IsChecked(m_settings->askFileName);
+        m_systemAudioBox.IsChecked(m_settings->systemAudio);
+        m_showHudBox.IsChecked(m_settings->showHud);
+        m_webcamBox.IsChecked(m_settings->webcamEnabled);
+        if (m_recordHudBox)
+            m_recordHudBox.IsChecked(m_settings->recordHud);
+
+        int countdownSelected = 0;
+        if (m_settings->countdownSeconds == 3)
+            countdownSelected = 1;
+        else if (m_settings->countdownSeconds == 5)
+            countdownSelected = 2;
+        else if (m_settings->countdownSeconds == 10)
+            countdownSelected = 3;
+        else if (m_settings->countdownSeconds > 0)
+            countdownSelected = 4;
+        m_countdownBox.SelectedIndex(countdownSelected);
+        m_countdownCustom.Value(
+            m_settings->countdownSeconds > 0 ? m_settings->countdownSeconds : 5);
+        m_countdownCustom.Visibility(
+            countdownSelected == 4 ? Visibility::Visible : Visibility::Collapsed);
+        m_countdownValue.Text(winrt::hstring(std::to_wstring(
+            m_settings->countdownSeconds > 0 ? m_settings->countdownSeconds : 5) + L" s"));
+        m_countdownValue.Visibility(
+            countdownSelected == 4 ? Visibility::Visible : Visibility::Collapsed);
+
+        m_suppressSettings = false;
+    }
+
+    int MainWindow::DeriveProfile() const
+    {
+        auto derived = 3;
+        if (m_settings->outputHeight == m_hardware.recommendedHeight &&
+            m_settings->fps == m_hardware.recommendedFps &&
+            m_settings->bitrate == m_hardware.recommendedBitrate)
+            derived = 0;
+        else if (m_settings->outputHeight == 720 && m_settings->fps == 10 &&
+            m_settings->bitrate <= 4'000'000)
+            derived = 1;
+        else if (m_settings->outputHeight == 1080 && m_settings->fps == 30 &&
+            m_settings->bitrate >= 10'000'000)
+            derived = 2;
+        Log(L"DeriveProfile: h=" + std::to_wstring(m_settings->outputHeight) +
+            L" fps=" + std::to_wstring(m_settings->fps) +
+            L" bitrate=" + std::to_wstring(m_settings->bitrate) +
+            L" rec=" + std::to_wstring(m_hardware.recommendedHeight) + L"/" +
+            std::to_wstring(m_hardware.recommendedFps) + L"/" +
+            std::to_wstring(m_hardware.recommendedBitrate) +
+            L" -> " + std::to_wstring(derived));
+        return derived;
+    }
+
+    void MainWindow::MarkCustomProfile()
+    {
+        if (!m_profileBox || m_suppressSettings)
+            return;
+        m_suppressSettings = true;
+        m_profileBox.SelectedIndex(3);
+        m_suppressSettings = false;
+    }
+
+    void MainWindow::UpdateSizeHint()
+    {
+        if (!m_sizeHint)
+            return;
+
+        auto bitrate = m_settings->bitrate;
+        auto factor = m_settings->codec == L"hevc" ? 0.6 : 1.0;
+        // Video at the chosen bitrate plus ~192 kbps of AAC audio.
+        auto megabytes = (bitrate / 8.0 / 1'000'000.0) * 60.0 * factor + 1.4;
+        auto perMinute = static_cast<int>(megabytes + 0.5);
+        auto minutesPerGb = static_cast<int>(1024.0 / std::max(0.1, megabytes) + 0.5);
+
+        wchar_t text[128]{};
+        auto format = Tr(L"~%d MB per minute  (%d min = 1 GB)",
+            L"~%d MB por minuto  (1 GB cada %d min)");
+        swprintf_s(text, std::size(text), format.c_str(),
+            perMinute, std::max(1, minutesPerGb));
+        m_sizeHint.Text(winrt::hstring(text));
+    }
+
+    void MainWindow::ApplyProfile(int index)
+    {
+        Log(L"ApplyProfile: " + std::to_wstring(index));
+        if (index < 0 || index > 2)
+            return;
+
+        if (index == 0)
+        {
+            m_settings->outputHeight = m_hardware.recommendedHeight;
+            m_settings->fps = m_hardware.recommendedFps;
+            m_settings->bitrate = m_hardware.recommendedBitrate;
+        }
+        else if (index == 1)
+        {
+            m_settings->outputHeight = 720;
+            m_settings->fps = 10;
+            m_settings->bitrate = 3'000'000;
+        }
+        else
+        {
+            m_settings->outputHeight = 1080;
+            m_settings->fps = 30;
+            m_settings->bitrate = 12'000'000;
+        }
+
+        m_settings->Save();
+        SyncSettingsControls();
+        RefreshResolutionOptions();
+        SetStatus(Tr(L"Profile applied", L"Perfil aplicado"));
+    }
+
+    std::wstring MainWindow::RecommendedSummary() const
+    {
+        return Tr(L"Recommended for this PC: ", L"Recomendado para este PC: ") +
+            std::to_wstring(m_hardware.recommendedHeight) + L"p - " +
+            std::to_wstring(m_hardware.recommendedFps) + L" fps - " +
+            std::to_wstring(m_hardware.recommendedBitrate / 1'000'000) + L" Mbps";
+    }
+
+    std::wstring MainWindow::RecommendationReason() const
+    {
+        auto result = Tr(L"Detected: ", L"Detectado: ") + m_hardware.cpuName + L" (" +
+            std::to_wstring(m_hardware.physicalCores) + L"C/" +
+            std::to_wstring(m_hardware.logicalCores) + L"T), " +
+            std::to_wstring(m_hardware.ramGB) + L" GB RAM, " +
+            m_hardware.GpuSummary() + L". ";
+
+        if (m_hardware.logicalCores <= 4 ||
+            (m_hardware.ramGB > 0 && m_hardware.ramGB <= 8))
+        {
+            result += Tr(
+                L"With 4 threads or less, 720p/10 fps keeps capture and encoding light; "
+                L"3 Mbps balances quality and file size.",
+                L"Con 4 hilos o menos, 720p/10 fps mantiene ligeras la captura y la "
+                L"codificacion; 3 Mbps equilibra calidad y tamano.");
+        }
+        else if (m_hardware.logicalCores <= 8)
+        {
+            result += Tr(
+                L"With 4-8 threads, 720p/15 fps gives smoother motion while keeping "
+                L"CPU moderate; 3 Mbps is a good balance.",
+                L"Con 4-8 hilos, 720p/15 fps da movimiento mas fluido manteniendo el "
+                L"CPU moderado; 3 Mbps es un buen equilibrio.");
+        }
+        else
+        {
+            result += Tr(
+                L"With more than 8 threads, 1080p/30 fps and 12 Mbps provide high "
+                L"quality without saturating the CPU.",
+                L"Con mas de 8 hilos, 1080p/30 fps y 12 Mbps ofrecen alta calidad "
+                L"sin saturar el CPU.");
+        }
+
+        return result;
+    }
+
+    void MainWindow::ChooseSource()
+    {
+        SourceInfo source;
+        bool region = false;
+        if (!SourcePicker::Pick(GetActiveWindow(), source, region))
+            return;
+
+        if (region)
+        {
+            SelectRegion();
+            return;
+        }
+
+        m_sources.clear();
+        m_sources.push_back(source);
+        m_selected = 0;
+        RefreshResolutionOptions();
+        UpdateSourceLabel();
+        m_window.Activate();
+        if (!m_recording)
+            StartPreview();
+    }
+
+    void MainWindow::UpdateSourceLabel()
+    {
+        if (!m_sourceLabel)
+            return;
+        if (m_selected >= 0 && m_selected < static_cast<int>(m_sources.size()))
+        {
+            auto text = m_sources[m_selected].title;
+            if (!m_sources[m_selected].subtitle.empty())
+                text += L"  -  " + m_sources[m_selected].subtitle;
+            m_sourceLabel.Text(winrt::hstring(text));
+            UpdatePreviewHeight();
+        }
+        else
+        {
+            m_sourceLabel.Text(winrt::hstring(
+                Tr(L"No source selected", L"Ninguna fuente seleccionada")));
+        }
+    }
+
+    void MainWindow::UpdatePreviewHeight()
+    {
+        if (!m_previewCard || !m_previewPanel)
+            return;
+
+        double aspect = 16.0 / 9.0;
+        if (m_selected >= 0 && m_selected < static_cast<int>(m_sources.size()))
+        {
+            auto const& source = m_sources[m_selected];
+            if (source.width > 0 && source.height > 0)
+                aspect = static_cast<double>(source.width) / source.height;
+        }
+
+        // The card has 5 px of horizontal padding per side and 10 px of
+        // vertical padding per side. Sizing the card from its real width makes
+        // the panel exactly match the source aspect, so the live preview fills
+        // the section instead of showing black bars.
+        auto width = m_previewCard.ActualWidth();
+        if (width <= 20)
+            width = 438;
+        auto target = std::round((width - 10.0) / aspect + 20.0);
+        target = std::clamp(target, 160.0, 420.0);
+        auto current = m_previewCard.Height();
+        if (std::isnan(current) || std::abs(current - target) > 1.0)
+            m_previewCard.Height(target);
+    }
+
+    void MainWindow::RefreshResolutionOptions()
+    {
+        if (!m_resolutionBox)
+            return;
+
+        // The recording canvas is fixed to the screen resolution.
+        int canvasWidth = 0;
+        int canvasHeight = 0;
+        if (m_selected >= 0 && m_selected < static_cast<int>(m_sources.size()))
+        {
+            auto canvas = CanvasSize(m_sources[m_selected]);
+            canvasWidth = canvas.first;
+            canvasHeight = canvas.second;
+        }
+        if (canvasWidth <= 0 || canvasHeight <= 0)
+        {
+            canvasWidth = GetSystemMetrics(SM_CXSCREEN);
+            canvasHeight = GetSystemMetrics(SM_CYSCREEN);
+        }
+        if (canvasWidth <= 0 || canvasHeight <= 0)
+        {
+            canvasWidth = 1920;
+            canvasHeight = 1080;
+        }
+
+        m_suppressSettings = true;
+        m_resolutionBox.Items().Clear();
+        m_resolutionHeights.clear();
+
+        auto addOption = [this](std::wstring const& label, int height)
+        {
+            m_resolutionBox.Items().Append(box_value(winrt::hstring(label)));
+            m_resolutionHeights.push_back(height);
+        };
+
+        // One single option: the fixed canvas (the screen resolution). The
+        // selected window, tab or region is fitted inside it.
+        auto canvasSize = FitSize(canvasWidth, canvasHeight, 0);
+        addOption(
+            Tr(L"Screen", L"Pantalla") + L" - " + std::to_wstring(canvasSize.first) +
+                L" x " + std::to_wstring(canvasSize.second),
+            0);
+
+        m_settings->outputHeight = 0;
+        m_settings->Save();
+        m_resolutionBox.SelectedIndex(0);
+        m_suppressSettings = false;
+    }
+
+    void MainWindow::OpenOutputFolder()
+    {
+        if (!m_settings || m_settings->outputDir.empty())
+            return;
+
+        std::error_code error;
+        std::filesystem::create_directories(m_settings->outputDir, error);
+        auto result = ShellExecuteW(
+            nullptr, L"open", m_settings->outputDir.c_str(),
+            nullptr, nullptr, SW_SHOWNORMAL);
+        if (reinterpret_cast<INT_PTR>(result) <= 32)
+            SetStatus(Tr(L"Could not open the folder", L"No se pudo abrir la carpeta"));
+    }
+
+    void MainWindow::LoadMicrophones()
+    {
+        m_micIds.clear();
+        m_micBox.Items().Clear();
+
+        m_micBox.Items().Append(box_value(winrt::hstring(
+            Tr(L"Default microphone", L"Micr\u00f3fono predeterminado"))));
+        m_micIds.push_back(L"default");
+
+        m_micBox.Items().Append(box_value(winrt::hstring(
+            Tr(L"System audio (loopback)", L"Audio del sistema (loopback)"))));
+        m_micIds.push_back(L"loopback");
+
+        m_micBox.Items().Append(box_value(winrt::hstring(
+            Tr(L"No audio", L"Sin audio"))));
+        m_micIds.push_back(L"none");
+
+        auto devices = WasapiCapture::EnumerateMicrophones();
+        for (auto const& device : devices)
+        {
+            auto text = device.name;
+            if (device.isDefault)
+                text += Tr(L" (default)", L" (predeterminado)");
+            m_micBox.Items().Append(box_value(winrt::hstring(text)));
+            m_micIds.push_back(device.id);
+        }
+
+        auto found = std::find(m_micIds.begin(), m_micIds.end(), m_settings->audioSource);
+        if (found == m_micIds.end())
+            m_settings->audioSource = L"default";
+        m_micBox.SelectedIndex(static_cast<int>(
+            std::distance(m_micIds.begin(), std::find(m_micIds.begin(), m_micIds.end(),
+                m_settings->audioSource))));
+    }
+
+    void MainWindow::StartPreview()
+    {
+        StopPreview();
+        if (!m_isActive || m_recording || m_selected < 0 ||
+            m_selected >= static_cast<int>(m_sources.size()))
+            return;
+
+        try
+        {
+            auto item = SourceEnumerator::CreateItem(m_sources[m_selected]);
+            auto const& source = m_sources[m_selected];
+
+            // The preview shows the same fixed canvas as the recording: the
+            // screen resolution, with the source fitted inside it.
+            auto canvas = CanvasSize(source);
+            auto previewSize = FitSize(canvas.first, canvas.second, 720);
+
+            m_previewScaler.reset();
+            std::shared_ptr<TabCropTracker> tabCrop;
+            if (source.kind == SourceKind::Region)
+            {
+                m_previewScaler = std::make_unique<FrameScaler>(
+                    previewSize.first, previewSize.second);
+                m_previewScaler->SetSourceRect(
+                    source.cropX, source.cropY, source.cropW, source.cropH);
+            }
+            else if (source.kind == SourceKind::Tab && source.hwnd)
+            {
+                // Preview exactly what will be recorded: the page content,
+                // without the browser UI, following the window size.
+                auto crop = SourceEnumerator::TabContentRect(source);
+                auto cropWidth = crop.right - crop.left;
+                auto cropHeight = crop.bottom - crop.top;
+                if (cropWidth >= 32 && cropHeight >= 32)
+                {
+                    m_previewScaler = std::make_unique<FrameScaler>(
+                        previewSize.first, previewSize.second);
+                    m_previewScaler->SetSourceRect(
+                        crop.left, crop.top, cropWidth, cropHeight);
+
+                    tabCrop = std::make_shared<TabCropTracker>();
+                    RECT client{};
+                    if (GetClientRect(source.hwnd, &client))
+                    {
+                        tabCrop->left = std::max(0L, crop.left);
+                        tabCrop->top = std::max(0L, crop.top);
+                        tabCrop->right = std::max(0L, client.right - crop.right);
+                        tabCrop->bottom = std::max(0L, client.bottom - crop.bottom);
+                    }
+                }
+                else
+                {
+                    m_previewScaler = std::make_unique<FrameScaler>(
+                        previewSize.first, previewSize.second);
+                }
+            }
+            else if (source.kind == SourceKind::Window)
+            {
+                m_previewScaler = std::make_unique<FrameScaler>(
+                    previewSize.first, previewSize.second);
+            }
+
+            // The label always reflects the fixed canvas resolution.
+            if (m_selected >= 0 && m_selected < static_cast<int>(m_sources.size()) &&
+                (m_sources[m_selected].width != canvas.first ||
+                 m_sources[m_selected].height != canvas.second))
+            {
+                m_sources[m_selected].width = canvas.first;
+                m_sources[m_selected].height = canvas.second;
+                RefreshResolutionOptions();
+                UpdateSourceLabel();
+            }
+
+            m_previewCapture = std::make_unique<WgcCapture>(
+                item,
+                m_settings->captureCursor,
+                200,
+                [this, tabCrop](com_ptr<ID3D11Texture2D> const& texture, int64_t)
+                {
+                    if (!m_preview)
+                        return;
+                    auto frame = texture.get();
+                    if (m_previewScaler)
+                    {
+                        if (tabCrop)
+                        {
+                            D3D11_TEXTURE2D_DESC description{};
+                            texture->GetDesc(&description);
+                            tabCrop->Update(*m_previewScaler,
+                                static_cast<int>(description.Width),
+                                static_cast<int>(description.Height));
+                        }
+                        frame = m_previewScaler->Scale(frame);
+                    }
+
+                    m_preview->CopyFrame(frame);
+                    m_window.DispatcherQueue().TryEnqueue([this]
+                    {
+                        if (m_preview)
+                            m_preview->Render();
+                    });
+                });
+            m_previewCapture->Start();
+            m_previewMessage.Visibility(Visibility::Collapsed);
+            SetStatus(Tr(L"Live preview", L"Vista previa"));
+        }
+        catch (...)
+        {
+            m_previewMessage.Text(Tr(L"Preview unavailable", L"Vista previa no disponible"));
+            m_previewMessage.Visibility(Visibility::Visible);
+            SetStatus(Tr(L"Preview unavailable", L"Vista previa no disponible"));
+        }
+    }
+
+    void MainWindow::StopPreview()
+    {
+        m_previewCapture.reset();
+        m_previewScaler.reset();
+        if (m_preview)
+            m_preview->ReleaseFrame();
+        if (m_previewMessage)
+        {
+            m_previewMessage.Text(Tr(L"Select a source", L"Selecciona una fuente"));
+            m_previewMessage.Visibility(Visibility::Visible);
+        }
+        TrimMemory();
+    }
+
+    void MainWindow::UpdateOutputLabel()
+    {
+        m_outputText.Text(winrt::hstring(m_settings->outputDir));
+        ToolTipService::SetToolTip(m_outputText, box_value(winrt::hstring(m_settings->outputDir)));
+    }
+
+    winrt::fire_and_forget MainWindow::ShowSettings()
+    {
+        try
+        {
+        Log(L"Settings: opening");
+        int sourceWidth = 0;
+        int sourceHeight = 0;
+        std::wstring sourceName = Tr(L"Current screen", L"Pantalla actual");
+
+        if (m_selected >= 0 && m_selected < static_cast<int>(m_sources.size()))
+        {
+            auto const& source = m_sources[m_selected];
+            sourceName = source.title;
+            sourceWidth = source.width;
+            sourceHeight = source.height;
+        }
+
+        if (sourceWidth <= 0 || sourceHeight <= 0)
+        {
+            sourceWidth = GetSystemMetrics(SM_CXSCREEN);
+            sourceHeight = GetSystemMetrics(SM_CYSCREEN);
+        }
+        if (sourceWidth <= 0 || sourceHeight <= 0)
+        {
+            sourceWidth = 1920;
+            sourceHeight = 1080;
+        }
+
+        auto pendingDir = std::make_shared<std::wstring>(m_settings->outputDir);
+
+        auto dialog = ContentDialog();
+        dialog.XamlRoot(m_window.Content().XamlRoot());
+        dialog.Title(box_value(winrt::hstring(Tr(L"Settings", L"Ajustes"))));
+        dialog.PrimaryButtonText(winrt::hstring(Tr(L"Save", L"Guardar")));
+        dialog.CloseButtonText(winrt::hstring(Tr(L"Cancel", L"Cancelar")));
+        dialog.DefaultButton(ContentDialogButton::Primary);
+
+        auto panel = StackPanel();
+        panel.Spacing(10);
+        panel.Width(440);
+
+        auto sourceLabel = Label(
+            Tr(L"Source: ", L"Fuente: ") + sourceName + L"  (" +
+                std::to_wstring(sourceWidth) + L" x " + std::to_wstring(sourceHeight) + L")",
+            11, Brush(241, 236, 250));
+        sourceLabel.TextWrapping(TextWrapping::Wrap);
+        panel.Children().Append(sourceLabel);
+
+        auto resolutionLabel = Label(
+            Tr(L"Recording resolution", L"Resoluci\u00f3n de grabaci\u00f3n"),
+            11, Brush(169, 156, 194));
+        panel.Children().Append(resolutionLabel);
+
+        auto resolution = ComboBox();
+        resolution.HorizontalAlignment(HorizontalAlignment::Stretch);
+        std::vector<int> heights;
+        auto addResolution = [&](std::wstring const& label, int height)
+        {
+            resolution.Items().Append(box_value(winrt::hstring(label)));
+            heights.push_back(height);
+        };
+
+        auto sourceSize = FitSize(sourceWidth, sourceHeight, 0);
+        addResolution(
+            Tr(L"Source", L"Origen") + L" - " + std::to_wstring(sourceSize.first) +
+                L" x " + std::to_wstring(sourceSize.second),
+            0);
+
+        resolution.SelectedIndex(0);
+        panel.Children().Append(resolution);
+
+        auto fpsLabel = Label(Tr(L"Frame rate", L"Fotogramas por segundo"), 11, Brush(169, 156, 194));
+        panel.Children().Append(fpsLabel);
+
+        auto fpsCombo = ComboBox();
+        fpsCombo.HorizontalAlignment(HorizontalAlignment::Stretch);
+        int const fpsValues[] = { 5, 10, 15, 30, 60 };
+        for (int fps : fpsValues)
+            fpsCombo.Items().Append(box_value(winrt::hstring(
+                std::to_wstring(fps) + L" fps")));
+
+        int fpsSelected = 0;
+        for (int i = 0; i < static_cast<int>(std::size(fpsValues)); ++i)
+        {
+            if (fpsValues[i] == m_settings->fps)
+            {
+                fpsSelected = i;
+                break;
+            }
+        }
+        fpsCombo.SelectedIndex(fpsSelected);
+        panel.Children().Append(fpsCombo);
+
+        auto languageLabel = Label(Tr(L"Language", L"Idioma"), 11, Brush(169, 156, 194));
+        panel.Children().Append(languageLabel);
+
+        auto languageCombo = ComboBox();
+        languageCombo.HorizontalAlignment(HorizontalAlignment::Stretch);
+        languageCombo.Items().Append(box_value(L"English"));
+        languageCombo.Items().Append(box_value(L"Espa\u00f1ol"));
+        languageCombo.SelectedIndex(m_settings->language == L"es" ? 1 : 0);
+        panel.Children().Append(languageCombo);
+
+        auto folderLabel = Label(Tr(L"Save folder", L"Carpeta de guardado"), 11, Brush(169, 156, 194));
+        panel.Children().Append(folderLabel);
+
+        auto folderRow = Grid();
+        folderRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
+        folderRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Auto }));
+
+        auto folderText = Label(*pendingDir, 10.5, Brush(241, 236, 250));
+        folderText.TextTrimming(TextTrimming::CharacterEllipsis);
+        folderText.VerticalAlignment(VerticalAlignment::Center);
+        folderRow.Children().Append(folderText);
+
+        auto change = Button();
+        change.Content(box_value(winrt::hstring(Tr(L"Change...", L"Cambiar..."))));
+        change.Margin(Thickness{ 8, 0, 0, 0 });
+        change.Click([pendingDir, folderText](auto const&, RoutedEventArgs const&)
+        {
+            std::wstring chosen;
+            if (!PickFolder(*pendingDir, chosen))
+                return;
+            *pendingDir = chosen;
+            folderText.Text(winrt::hstring(chosen));
+        });
+        Grid::SetColumn(change, 1);
+        folderRow.Children().Append(change);
+        panel.Children().Append(folderRow);
+
+        auto ask = CheckBox();
+        ask.Content(box_value(winrt::hstring(
+            Tr(L"Ask for filename before saving", L"Preguntar el nombre antes de guardar"))));
+        ask.IsChecked(m_settings->askFileName);
+        panel.Children().Append(ask);
+
+        auto systemAudio = CheckBox();
+        systemAudio.Content(box_value(winrt::hstring(
+            Tr(L"Record computer audio (system audio)", L"Grabar audio del ordenador"))));
+        systemAudio.IsChecked(m_settings->systemAudio);
+        panel.Children().Append(systemAudio);
+
+        auto hint = Label(
+            Tr(L"Videos always use the screen resolution as canvas; the selected "
+               L"window, tab or region is fitted inside it. The filename prompt "
+               L"appears when you stop recording. Language changes apply after restart.",
+               L"Los videos usan siempre la resolución de la pantalla como lienzo; la "
+               L"ventana, pestaña o región elegida se ajusta dentro. El nombre se pide "
+               L"al detener la grabación. El idioma se aplica al reiniciar."),
+            10.5, Brush(169, 156, 194));
+        hint.TextWrapping(TextWrapping::Wrap);
+        panel.Children().Append(hint);
+
+        dialog.Content(panel);
+        auto result = co_await dialog.ShowAsync();
+        Log(L"Settings: dialog closed");
+        if (result != ContentDialogResult::Primary)
+            co_return;
+
+        auto index = resolution.SelectedIndex();
+        if (index >= 0 && index < static_cast<int>(heights.size()))
+            m_settings->outputHeight = heights[index];
+
+        auto fpsIndex = fpsCombo.SelectedIndex();
+        if (fpsIndex >= 0 && fpsIndex < static_cast<int>(std::size(fpsValues)))
+            m_settings->fps = fpsValues[fpsIndex];
+
+        auto oldLanguage = m_settings->language;
+        m_settings->language = languageCombo.SelectedIndex() == 1 ? L"es" : L"en";
+
+        m_settings->outputDir = *pendingDir;
+        auto checked = ask.IsChecked();
+        m_settings->askFileName = checked ? checked.Value() : false;
+        auto systemChecked = systemAudio.IsChecked();
+        m_settings->systemAudio = systemChecked ? systemChecked.Value() : false;
+        m_settings->Save();
+        UpdateOutputLabel();
+        if (m_settings->language != oldLanguage)
+            SetStatus(Tr(L"Restart to apply language", L"Reinicia para aplicar el idioma"));
+        else
+            SetStatus(Tr(L"Settings saved", L"Ajustes guardados"));
+        }
+        catch (winrt::hresult_error const& ex)
+        {
+            Log(L"Settings error: " + std::wstring(ex.message().c_str()));
+            SetStatus(Tr(L"Settings error", L"Error de ajustes"));
+        }
+        catch (std::exception const& ex)
+        {
+            Log(L"Settings error: " + std::wstring(winrt::to_hstring(ex.what()).c_str()));
+            SetStatus(Tr(L"Settings error", L"Error de ajustes"));
+        }
+        catch (...)
+        {
+            Log(L"Settings error: unknown");
+            SetStatus(Tr(L"Settings error", L"Error de ajustes"));
+        }
+    }
+
+    winrt::fire_and_forget MainWindow::ShowInfo()
+    {
+        try
+        {
+            auto dialog = ContentDialog();
+            dialog.XamlRoot(m_window.Content().XamlRoot());
+            dialog.Title(box_value(winrt::hstring(Tr(L"About recrec", L"Acerca de recrec"))));
+            dialog.CloseButtonText(winrt::hstring(Tr(L"Close", L"Cerrar")));
+
+            auto panel = StackPanel();
+            panel.Spacing(6);
+            panel.Width(470);
+
+            auto add = [&](std::wstring const& text, double size, bool bold)
+            {
+                auto block = Label(text, size, Brush(241, 236, 250));
+                block.TextWrapping(TextWrapping::Wrap);
+                if (bold)
+                    block.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+                panel.Children().Append(block);
+            };
+
+            add(L"recrec native", 18, true);
+
+            add(Tr(L"This PC", L"Este equipo"), 14, true);
+            add(L"CPU: " + m_hardware.cpuName + L" (" +
+                std::to_wstring(m_hardware.physicalCores) + L"C/" +
+                std::to_wstring(m_hardware.logicalCores) + L"T)", 10, false);
+            add(L"RAM: " + std::to_wstring(m_hardware.ramGB) + L" GB", 10, false);
+            add(L"GPU: " + m_hardware.GpuSummary(), 10, false);
+            add(RecommendedSummary(), 11, true);
+            add(RecommendationReason(), 10, false);
+            add(L"", 4, false);
+
+            add(L"C++20 - WinUI 3 - Windows App SDK 1.7", 11, false);
+            add(L"Windows Graphics Capture - Direct3D 11", 11, false);
+            add(Tr(L"WASAPI microphone + system loopback", L"Micrófono WASAPI + audio del sistema"), 11, false);
+            add(L"Media Foundation H.264 + AAC MP4", 11, false);
+            add(Tr(L"Hardware encoding: Intel Quick Sync / NVIDIA NVENC / AMD AMF when available",
+                   L"Codificaci\u00f3n por hardware: Intel Quick Sync / NVIDIA NVENC / AMD AMF cuando est\u00e9 disponible"),
+                10, false);
+            add(Tr(L"JSON settings - CMake - Git", L"Ajustes JSON - CMake - Git"), 10, false);
+            add(Tr(L"Version 0.1.0", L"Versi\u00f3n 0.1.0"), 10, false);
+
+            dialog.Content(panel);
+            co_await dialog.ShowAsync();
+        }
+        catch (winrt::hresult_error const& ex)
+        {
+            Log(L"Info error: " + std::wstring(ex.message().c_str()));
+        }
+        catch (...)
+        {
+            Log(L"Info error: unknown");
+        }
+    }
+
+    void MainWindow::ToggleRecording()
+    {
+        if (m_countdownActive)
+        {
+            CancelCountdown();
+            return;
+        }
+
+        if (m_recording)
+        {
+            StopRecording(true);
+            return;
+        }
+
+        if (m_selected < 0 || m_selected >= static_cast<int>(m_sources.size()))
+        {
+            SetStatus(Tr(L"Select a source first", L"Selecciona una fuente primero"));
+            return;
+        }
+
+        if (m_settings->countdownSeconds > 0)
+        {
+            StartCountdown();
+            return;
+        }
+
+        BeginRecording();
+    }
+
+    void MainWindow::BeginRecording()
+    {
+        StopPreview();
+        std::wstring error;
+        auto started = false;
+        Log(L"UI: starting recording");
+        m_lastRecordingPreview = 0;
+        if (m_controller)
+        {
+            m_controller->SetUnexpectedStopHandler([this](std::wstring const& reason)
+            {
+                auto reasonCopy = reason;
+                m_window.DispatcherQueue().TryEnqueue([this, reasonCopy]
+                {
+                    if (!m_recording || m_shuttingDown)
+                        return;
+
+                    auto message = Tr(
+                        L"Recording stopped unexpectedly. The video was saved.\n\n",
+                        L"La grabación se detuvo inesperadamente. El video se guardó.\n\n");
+                    message += reasonCopy;
+                    StopRecording(false);
+                    MessageBoxW(nullptr, message.c_str(), L"recrec",
+                        MB_OK | MB_ICONWARNING);
+                });
+            });
+
+            started = m_controller->Start(
+                m_sources[m_selected],
+                {},
+                error);
+        }
+        Log(started ? L"UI: recording started" : L"UI: recording failed: " + error);
+
+        if (!started)
+        {
+            SetStatus(error.empty() ? Tr(L"Recording failed", L"Error al grabar") : error);
+            StartPreview();
+            return;
+        }
+
+        m_recording = true;
+        m_started = std::chrono::steady_clock::now();
+        m_paused = false;
+        m_micEnabled = true;
+        m_systemEnabled = m_settings->systemAudio;
+        m_pausedTotal = std::chrono::steady_clock::duration{};
+        if (m_previewCard)
+        {
+            m_previewCard.BorderBrush(Brush(139, 92, 246));
+            m_previewCard.BorderThickness(Thickness{ 2, 2, 2, 2 });
+        }
+        if (m_settings->showHud)
+            ShowHud();
+        m_previewMessage.Visibility(Visibility::Collapsed);
+        m_startButton.Content(box_value(winrt::hstring(Tr(L"Stop recording", L"Detener grabaci\u00f3n"))));
+        m_startButton.Background(Brush(248, 113, 113));
+        m_startButton.Foreground(Brush(255, 255, 255));
+        m_timer.Start();
+        SetStatus(Tr(L"Recording  00:00", L"Grabando  00:00"), true);
+    }
+
+    void MainWindow::OnRecordingTick()
+    {
+        if (!m_recording)
+            return;
+
+        // Telemetry: a heartbeat in the log so a future stall can be diagnosed.
+        auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (now - m_lastLogTick >= 5000 && m_controller)
+        {
+            m_lastLogTick = now;
+            auto since = m_controller->MillisecondsSinceLastFrame();
+            auto seconds = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - m_started).count();
+            Log(L"REC: " + std::to_wstring(seconds) + L"s frames=" +
+                std::to_wstring(m_controller->FramesWritten()) +
+                L" lastFrame=" + std::to_wstring(since) + L"ms" +
+                (m_paused ? L" paused" : L"") +
+                (m_systemEnabled ? L" sys=on" : L" sys=off") +
+                (m_micEnabled ? L" mic=on" : L" mic=off"));
+
+            if (!m_paused && since > 8000)
+                Log(L"WATCHDOG: no frames for " + std::to_wstring(since) + L"ms");
+        }
+
+        if (m_paused)
+        {
+            SetStatus(Tr(L"Paused  ", L"En pausa  ") +
+                ElapsedText(std::chrono::steady_clock::now() - m_started - m_pausedTotal -
+                    (std::chrono::steady_clock::now() - m_pauseBegan)), true);
+            return;
+        }
+
+        SetStatus(Tr(L"Recording  ", L"Grabando  ") +
+            ElapsedText(std::chrono::steady_clock::now() - m_started - m_pausedTotal), true);
+    }
+
+    void MainWindow::StartCountdown()
+    {
+        m_countdownRemaining = std::clamp(m_settings->countdownSeconds, 1, 60);
+        m_countdownActive = true;
+        m_countdownText.Text(winrt::hstring(std::to_wstring(m_countdownRemaining)));
+        m_countdownText.Visibility(Visibility::Visible);
+        m_startButton.Content(box_value(winrt::hstring(
+            Tr(L"Cancel", L"Cancelar"))));
+        m_startButton.Background(Brush(248, 113, 113));
+        m_startButton.Foreground(Brush(255, 255, 255));
+        SetStatus(Tr(L"Starting in ", L"Empieza en ") +
+            std::to_wstring(m_countdownRemaining) + L"...");
+        m_countdownTimer.Start();
+    }
+
+    void MainWindow::OnCountdownTick()
+    {
+        if (!m_countdownActive)
+            return;
+
+        --m_countdownRemaining;
+        if (m_countdownRemaining <= 0)
+        {
+            m_countdownTimer.Stop();
+            m_countdownActive = false;
+            m_countdownText.Visibility(Visibility::Collapsed);
+            BeginRecording();
+            return;
+        }
+
+        m_countdownText.Text(winrt::hstring(std::to_wstring(m_countdownRemaining)));
+        SetStatus(Tr(L"Starting in ", L"Empieza en ") +
+            std::to_wstring(m_countdownRemaining) + L"...");
+    }
+
+    void MainWindow::CancelCountdown()
+    {
+        m_countdownTimer.Stop();
+        m_countdownActive = false;
+        m_countdownText.Visibility(Visibility::Collapsed);
+        m_startButton.Content(box_value(winrt::hstring(
+            Tr(L"Start recording", L"Iniciar grabaci\u00f3n"))));
+        m_startButton.Background(Brush(139, 92, 246));
+        m_startButton.Foreground(Brush(18, 10, 34));
+        SetStatus(Tr(L"Ready", L"Listo"));
+    }
+
+    void MainWindow::ShowHud()
+    {
+        if (!m_settings->showHud || m_hud || !m_recording)
+            return;
+
+        m_hud = std::make_unique<HudWindow>(
+            m_settings,
+            [this]
+            {
+                auto elapsed = std::chrono::steady_clock::now() - m_started - m_pausedTotal;
+                if (m_paused)
+                    elapsed -= std::chrono::steady_clock::now() - m_pauseBegan;
+                return ElapsedText(elapsed);
+            },
+            [this]
+            {
+                m_window.DispatcherQueue().TryEnqueue([this]
+                {
+                    StopRecording(true);
+                });
+            },
+            [this]
+            {
+                return TogglePause();
+            },
+            [this]
+            {
+                return ToggleMicrophone();
+            },
+            [this]
+            {
+                return ToggleSystemAudio();
+            },
+            [this]
+            {
+                return m_paused;
+            },
+            [this]
+            {
+                return m_micEnabled;
+            },
+            [this]
+            {
+                return m_systemEnabled;
+            },
+            [this]
+            {
+                return m_controller ? m_controller->MicrophoneLevel() : 0.0f;
+            },
+            [this]
+            {
+                return m_controller ? m_controller->SystemLevel() : 0.0f;
+            });
+        m_hud->Show();
+    }
+
+    bool MainWindow::TogglePause()
+    {
+        if (!m_recording || !m_controller)
+            return false;
+
+        m_paused = !m_paused;
+        if (m_paused)
+        {
+            m_pauseBegan = std::chrono::steady_clock::now();
+            m_controller->SetPaused(true);
+            SetStatus(Tr(L"Paused", L"En pausa"));
+        }
+        else
+        {
+            m_pausedTotal += std::chrono::steady_clock::now() - m_pauseBegan;
+            m_controller->SetPaused(false);
+            SetStatus(Tr(L"Recording  ", L"Grabando  ") +
+                ElapsedText(std::chrono::steady_clock::now() - m_started - m_pausedTotal), true);
+        }
+        return m_paused;
+    }
+
+    bool MainWindow::ToggleMicrophone()
+    {
+        if (m_controller && m_recording)
+            m_micEnabled = m_controller->ToggleMicrophone();
+        else
+            m_micEnabled = !m_micEnabled;
+        SetStatus(m_micEnabled
+            ? Tr(L"Microphone on", L"Micrófono activado")
+            : Tr(L"Microphone off", L"Micrófono desactivado"));
+        return m_micEnabled;
+    }
+
+    bool MainWindow::ToggleSystemAudio()
+    {
+        if (m_controller && m_recording)
+            m_systemEnabled = m_controller->ToggleSystemAudio();
+        else
+            m_systemEnabled = !m_systemEnabled;
+
+        SetStatus(m_systemEnabled
+            ? Tr(L"System audio on", L"Audio del sistema activado")
+            : Tr(L"System audio off", L"Audio del sistema desactivado"));
+        return m_systemEnabled;
+    }
+
+    std::wstring MainWindow::AskTranscriptionLanguage()
+    {
+        auto instruction = Tr(L"Which language should the transcription use?",
+            L"\u00bfEn qu\u00e9 idioma quieres la transcripci\u00f3n?");
+        auto content = Tr(L"The engine runs only while this file is transcribed.",
+            L"El motor solo se ejecuta mientras se transcribe este archivo.");
+
+        TASKDIALOG_BUTTON buttons[] = {
+            { 101, L"Espa\u00f1ol" },
+            { 102, L"English" },
+            { 103, L"Cancelar" }
+        };
+        TASKDIALOGCONFIG config{};
+        config.cbSize = sizeof(config);
+        config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
+        config.pszWindowTitle = L"recrec";
+        config.pszMainInstruction = instruction.c_str();
+        config.pszContent = content.c_str();
+        config.pButtons = buttons;
+        config.cButtons = 3;
+        config.nDefaultButton = (m_transcribeLanguage &&
+            m_transcribeLanguage.SelectedIndex() == 0) ? 101 : 102;
+
+        int pressed = 0;
+        auto dialogResult = TaskDialogIndirect(&config, &pressed, nullptr, nullptr);
+        if (FAILED(dialogResult))
+        {
+            auto answer = MessageBoxW(nullptr,
+                L"Espanol = Si / English = No / Cancelar",
+                L"recrec", MB_YESNOCANCEL | MB_ICONQUESTION);
+            pressed = answer == IDYES ? 101 : (answer == IDNO ? 102 : 103);
+        }
+
+        if (pressed == 101)
+            return L"es";
+        if (pressed == 102)
+            return L"en";
+        return {};
+    }
+
+    void MainWindow::PromptTranscribeRecording(std::wstring const& path)
+    {
+        // The engine is optional: never offer transcription when it is not
+        // installed, just show the recording.
+        if (!FindTranscriptionEngine().IsReady())
+        {
+            RevealInExplorer(path);
+            return;
+        }
+
+        auto language = AskTranscriptionLanguage();
+        if (language.empty())
+        {
+            RevealInExplorer(path);
+            return;
+        }
+        StartTranscription(path, language);
+    }
+
+    void MainWindow::TranscribeAudioFile()
+    {
+        auto language = AskTranscriptionLanguage();
+        if (language.empty())
+        {
+            SetStatus(Tr(L"Transcription cancelled", L"Transcripci\u00f3n cancelada"));
+            return;
+        }
+
+        std::wstring file;
+        if (!PickAudioFile(file))
+            return;
+
+        StartTranscription(file, language);
+    }
+
+    void MainWindow::StartTranscription(std::wstring const& file, std::wstring const& language)
+    {
+        auto engine = FindTranscriptionEngine();
+        if (!engine.IsReady())
+        {
+            auto folder = WhisperFolder();
+            std::error_code error;
+            std::filesystem::create_directories(folder, error);
+
+            auto message = Tr(
+                L"Local transcription needs whisper.cpp and a model.\n\n"
+                L"Put whisper-cli.exe and a ggml model (for example\n"
+                L"ggml-base-q5_1.bin) in:\n\n",
+                L"La transcripción local necesita whisper.cpp y un modelo.\n\n"
+                L"Pon whisper-cli.exe y un modelo ggml (por ejemplo\n"
+                L"ggml-base-q5_1.bin) en:\n\n");
+            message += folder;
+            message += Tr(
+                L"\n\nThe engine only runs when you press this button.",
+                L"\n\nEl motor solo se ejecuta al pulsar este botón.");
+            MessageBoxW(nullptr, message.c_str(), L"recrec",
+                MB_OK | MB_ICONINFORMATION);
+            ShellExecuteW(nullptr, L"open", folder.c_str(),
+                nullptr, nullptr, SW_SHOWNORMAL);
+            return;
+        }
+        std::wstring outputFolder;
+        {
+            auto configured = std::filesystem::path(m_settings->outputDir);
+            auto inputFolder = std::filesystem::path(file).parent_path();
+            std::error_code folderError;
+            if (!configured.empty() &&
+                std::filesystem::equivalent(inputFolder, configured, folderError))
+            {
+                // Keep the video and its text together.
+                outputFolder = configured.wstring();
+            }
+            else
+            {
+                outputFolder = (configured.parent_path() / L"transcriptions").wstring();
+            }
+        }
+
+        if (m_transcribeButton)
+            m_transcribeButton.IsEnabled(false);
+        SetStatus(Tr(L"Transcribing audio...", L"Transcribiendo audio..."));
+
+        ShowBusy(Tr(L"Transcribing...", L"Transcribiendo..."));
+
+        auto queue = m_window.DispatcherQueue();
+        std::thread([this, engine, file, language, outputFolder, queue]()
+        {
+            std::wstring textPath;
+            std::wstring error;
+            auto ok = TranscribeFile(engine, file, language, outputFolder, textPath, error);
+            queue.TryEnqueue([this, ok, textPath, error]()
+            {
+                if (m_transcribeButton)
+                    m_transcribeButton.IsEnabled(true);
+                HideBusy();
+                if (!ok)
+                {
+                    SetStatus(Tr(L"Transcription failed", L"Fallo al transcribir"));
+                    auto message = Tr(
+                        L"Transcription failed:\n\n",
+                        L"Fallo al transcribir:\n\n") + error;
+                    MessageBoxW(nullptr, message.c_str(), L"recrec",
+                        MB_OK | MB_ICONWARNING);
+                    return;
+                }
+
+                SetStatus(Tr(L"Text saved: ", L"Texto guardado: ") +
+                    std::filesystem::path(textPath).filename().wstring());
+                auto message = Tr(
+                    L"Text saved to:\n\n",
+                    L"Texto guardado en:\n\n") + textPath;
+                MessageBoxW(nullptr, message.c_str(), L"recrec",
+                    MB_OK | MB_ICONINFORMATION);
+                auto folder = std::filesystem::path(textPath).parent_path().wstring();
+                ShellExecuteW(nullptr, L"open", folder.c_str(),
+                    nullptr, nullptr, SW_SHOWNORMAL);
+            });
+        }).detach();
+    }
+
+    void MainWindow::HideHud()
+    {
+        if (!m_hud)
+            return;
+        m_hud->Close();
+        m_hud.reset();
+    }
+
+    void MainWindow::StartWebcam()
+    {
+        if (m_webcam)
+            return;
+
+        auto overlay = std::make_unique<WebcamOverlay>(m_settings);
+        std::wstring error;
+        if (!overlay->Start(error))
+        {
+            Log(L"Webcam start error: " + error);
+            m_settings->webcamEnabled = false;
+            m_settings->Save();
+            if (m_webcamBox)
+                m_webcamBox.IsChecked(false);
+            SetStatus(error.empty()
+                ? Tr(L"Webcam unavailable", L"Cámara no disponible")
+                : error);
+            return;
+        }
+
+        m_webcam = std::move(overlay);
+        SetStatus(Tr(L"Webcam on", L"Cámara activada"));
+    }
+
+    void MainWindow::StopWebcam()
+    {
+        if (!m_webcam)
+            return;
+        m_webcam->Stop();
+        m_webcam.reset();
+    }
+
+    void MainWindow::StopRecording(bool allowPrompt)
+    {
+        if (m_countdownActive)
+            CancelCountdown();
+
+        if (!m_recording || !m_controller)
+            return;
+
+        // Saving finalizes the MP4 synchronously; show the loader first and
+        // let the UI paint it before the blocking work starts.
+        ShowBusy(Tr(L"Saving video...", L"Guardando video..."));
+        m_window.DispatcherQueue().TryEnqueue([this, allowPrompt]
+        {
+            StopRecordingNow(allowPrompt);
+            HideBusy();
+        });
+    }
+
+    void MainWindow::StopRecordingNow(bool allowPrompt)
+    {
+        if (m_countdownActive)
+            CancelCountdown();
+
+        if (!m_recording || !m_controller)
+            return;
+
+        HideHud();
+        m_paused = false;
+        if (m_controller)
+            m_controller->SetPaused(false);
+        if (m_previewCard)
+        {
+            m_previewCard.BorderBrush(Brush(50, 39, 70));
+            m_previewCard.BorderThickness(Thickness{ 1, 1, 1, 1 });
+        }
+        m_recording = false;
+        m_timer.Stop();
+        try
+        {
+            m_controller->Stop();
+        }
+        catch (std::exception const& ex)
+        {
+            auto message = Tr(
+                L"The recording could not be finalized correctly:\n\n",
+                L"La grabación no se pudo finalizar correctamente:\n\n");
+            message += std::wstring(winrt::to_hstring(ex.what()).c_str());
+            MessageBoxW(nullptr, message.c_str(), L"recrec",
+                MB_OK | MB_ICONWARNING);
+        }
+
+        std::wstring savedPath = m_controller->OutputPath();
+        bool saved = true;
+        UpdateOutputLabel();
+
+        if (m_controller->UsingTemporaryOutput())
+        {
+            std::wstring defaultPath;
+            if (m_selected >= 0 && m_selected < static_cast<int>(m_sources.size()))
+                defaultPath = RecordingController::BuildOutputPath(
+                    *m_settings, m_sources[m_selected]);
+            else
+                defaultPath = (std::filesystem::path(m_settings->outputDir) /
+                    L"recording.mp4").wstring();
+
+            auto finalPath = defaultPath;
+            Log(L"Stop: asking for filename");
+            if (allowPrompt && m_settings->askFileName && !m_shuttingDown)
+            {
+                std::wstring chosen;
+                if (PickSaveFile(defaultPath, chosen))
+                    finalPath = chosen;
+            }
+
+            std::wstring commitError;
+            if (m_controller->CommitOutput(finalPath, commitError))
+            {
+                savedPath = finalPath;
+            }
+            else
+            {
+                saved = false;
+                if (!m_shuttingDown)
+                    SetStatus(commitError.empty() ? Tr(L"Could not save the recording", L"No se pudo guardar la grabaci\u00f3n") : commitError);
+            }
+        }
+
+        if (m_shuttingDown)
+            return;
+
+        m_startButton.Content(box_value(winrt::hstring(Tr(L"Start recording", L"Iniciar grabaci\u00f3n"))));
+        m_startButton.Background(Brush(139, 92, 246));
+        m_startButton.Foreground(Brush(18, 10, 34));
+        if (saved)
+            SetStatus(Tr(L"Saved", L"Guardado"));
+        if (m_isActive)
+            StartPreview();
+        else
+            StopPreview();
+        TrimMemory();
+
+        if (!savedPath.empty())
+        {
+            auto hadAudio = m_settings->audioSource != L"none" ||
+                m_settings->systemAudio;
+            if (saved && hadAudio && !m_shuttingDown)
+                PromptTranscribeRecording(savedPath);
+            else
+                RevealInExplorer(savedPath);
+        }
+    }
+
+    void MainWindow::ShowBusy(std::wstring const& text)
+    {
+        if (!m_busyOverlay)
+            return;
+        m_busyBase = text;
+        m_busyPhase = 0;
+        m_busyText.Text(winrt::hstring(text));
+        m_busyOverlay.Visibility(Visibility::Visible);
+        m_busyTimer.Start();
+    }
+
+    void MainWindow::HideBusy()
+    {
+        if (!m_busyOverlay)
+            return;
+        m_busyTimer.Stop();
+        m_busyOverlay.Visibility(Visibility::Collapsed);
+    }
+
+    void MainWindow::CheckForUpdates()
+    {
+        if (m_updateBusy.exchange(true))
+            return;
+
+        SetStatus(Tr(L"Checking for updates...", L"Buscando actualizaciones..."));
+        Log(L"Update: checking " + Updater::ManifestUrl());
+
+        auto manifestUrl = Updater::ManifestUrl();
+        auto window = m_window;
+        std::thread([this, manifestUrl, window]
+        {
+            UpdateManifest manifest;
+            std::wstring error;
+            auto fetched = Updater::FetchManifest(manifestUrl, manifest, error);
+            auto current = Updater::CurrentVersion();
+            auto newer = fetched && Updater::IsNewer(manifest.version, current);
+
+            window.DispatcherQueue().TryEnqueue([this, fetched, newer, manifest, error, current]
+            {
+                m_updateBusy = false;
+                if (!fetched)
+                {
+                    Log(L"Update: check failed: " + error);
+                    SetStatus(Tr(L"Could not check for updates", L"No se pudo buscar actualizaciones"));
+                    return;
+                }
+                if (!newer)
+                {
+                    Log(L"Update: up to date (" + current + L")");
+                    SetStatus(Tr(L"recrec is up to date", L"recrec esta actualizado") +
+                        L" (" + current + L")");
+                    return;
+                }
+                Log(L"Update: " + manifest.version + L" available");
+                ShowUpdateAvailable(manifest);
+            });
+        }).detach();
+    }
+
+    winrt::fire_and_forget MainWindow::ShowUpdateAvailable(UpdateManifest manifest)
+    {
+        auto dialog = ContentDialog();
+        dialog.XamlRoot(m_window.Content().XamlRoot());
+        dialog.Title(box_value(winrt::hstring(
+            Tr(L"Update available", L"Actualizacion disponible"))));
+        dialog.PrimaryButtonText(winrt::hstring(Tr(L"Update now", L"Actualizar ahora")));
+        dialog.CloseButtonText(winrt::hstring(Tr(L"Later", L"Mas tarde")));
+        dialog.DefaultButton(ContentDialogButton::Primary);
+
+        auto panel = StackPanel();
+        panel.Spacing(8);
+        panel.Width(420);
+        auto summary = Label(
+            Tr(L"recrec ", L"recrec ") + manifest.version +
+                Tr(L" is available. You have ", L" esta disponible. Tienes ") +
+                Updater::CurrentVersion() + L".",
+            12, Brush(241, 236, 250));
+        summary.TextWrapping(TextWrapping::Wrap);
+        panel.Children().Append(summary);
+
+        if (!manifest.notes.empty())
+        {
+            auto notes = Label(manifest.notes, 10.5, Brush(169, 156, 194));
+            notes.TextWrapping(TextWrapping::Wrap);
+            panel.Children().Append(notes);
+        }
+        dialog.Content(panel);
+
+        auto result = co_await dialog.ShowAsync();
+        if (result == ContentDialogResult::Primary)
+            StartUpdateDownload(manifest);
+    }
+
+    void MainWindow::StartUpdateDownload(UpdateManifest manifest)
+    {
+        if (m_updateBusy.exchange(true))
+            return;
+
+        ShowBusy(Tr(L"Downloading update...", L"Descargando actualizacion..."));
+        auto destination = Updater::TempInstallerPath(manifest);
+        auto window = m_window;
+
+        std::thread([this, manifest, destination, window]
+        {
+            std::wstring error;
+            auto downloaded = Updater::Download(manifest, destination,
+                [this, window](int percent)
+                {
+                    window.DispatcherQueue().TryEnqueue([this, percent]
+                    {
+                        if (!m_busyText)
+                            return;
+                        m_busyBase = Tr(L"Downloading update ", L"Descargando actualizacion ") +
+                            std::to_wstring(percent) + L"%";
+                        m_busyText.Text(winrt::hstring(m_busyBase));
+                    });
+                }, error);
+
+            window.DispatcherQueue().TryEnqueue([this, downloaded, error, destination]
+            {
+                m_updateBusy = false;
+                if (!downloaded)
+                {
+                    HideBusy();
+                    Log(L"Update: download failed: " + error);
+                    SetStatus(Tr(L"Update download failed", L"Error al descargar la actualizacion"));
+                    MessageBoxW(nullptr, error.c_str(), L"recrec", MB_OK | MB_ICONWARNING);
+                    return;
+                }
+
+                if (Updater::DryRunEnabled())
+                {
+                    HideBusy();
+                    Log(L"Update: dry run OK (" + destination + L")");
+                    SetStatus(Tr(L"Update verified (dry run)", L"Actualizacion verificada (simulacion)"));
+                    return;
+                }
+
+                std::wstring launchError;
+                if (!Updater::LaunchInstaller(destination, launchError))
+                {
+                    HideBusy();
+                    Log(L"Update: launch failed: " + launchError);
+                    MessageBoxW(nullptr, launchError.c_str(), L"recrec", MB_OK | MB_ICONWARNING);
+                    SetStatus(Tr(L"Could not start the update", L"No se pudo iniciar la actualizacion"));
+                    return;
+                }
+
+                Log(L"Update: installer launched; closing the app");
+                HideBusy();
+                m_window.Close();
+            });
+        }).detach();
+    }
+
+    void MainWindow::SetStatus(std::wstring const& text, bool recording)
+    {
+        m_statusText.Text(winrt::hstring(text));
+        m_statusText.Foreground(recording ? Brush(248, 113, 113) : Brush(169, 156, 194));
+    }
+}

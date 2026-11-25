@@ -1,0 +1,38 @@
+# Build output
+build/
+out/
+.vs/
+*.user
+*.suo
+
+# Generated C++/WinRT projections
+generated/
+
+# Published artifacts and installers (hundreds of MB)
+dist/
+installer/payload/
+installer/whisper-payload/
+
+# Local recordings, transcriptions and test output
+recordings/
+transcriptions/
+test-results/
+*.mp4
+*.webm
+*.wav
+
+# Binaries
+*.exe
+*.dll
+*.pdb
+*.ilk
+*.obj
+*.lib
+*.exp
+*.msi
+*.zip
+*.7z
+
+# OS
+Thumbs.db
+desktop.ini

@@ -1,0 +1,46 @@
+#pragma once
+
+#include <string>
+
+namespace recrec
+{
+    struct Settings
+    {
+        std::wstring outputDir;
+        int fps = 10;
+        int outputHeight = 1080; // 0 = source, 480, 720, 1080
+        std::wstring audioSource = L"default"; // default | none | loopback | device id
+        bool captureCursor = true;
+        bool askFileName = false;
+        bool systemAudio = true;
+        bool showHud = true;
+        bool recordHud = false;
+        bool webcamEnabled = false;
+        std::wstring webcamDevice;
+        int webcamX = 0;
+        int webcamY = 0;
+        int webcamSize = 220;
+        int hudX = 0;
+        int hudY = 0;
+        int countdownSeconds = 0;
+        std::wstring language = L"en";
+        int lastSourceKind = 0;
+        int regionX = 0;
+        int regionY = 0;
+        int regionW = 0;
+        int regionH = 0;
+        int bitrate = 3'000'000;
+        // h264 = compatible with everything (default). hevc = ~50 % smaller
+        // files, needs Windows 10 with the HEVC extension or Windows 11.
+        std::wstring codec = L"h264";
+
+        static Settings Load();
+        void Save() const;
+
+        static std::wstring DefaultOutputDir();
+        static std::wstring FallbackDir();
+        static std::wstring ConfigPath();
+        static std::wstring DefaultMicrophoneId();
+        static bool EnsureWritable(std::wstring const& directory);
+    };
+}
