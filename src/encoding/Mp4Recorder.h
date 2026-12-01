@@ -26,6 +26,10 @@ namespace recrec
         bool WriteAudio(uint8_t const* data, uint32_t bytes, int64_t timestampHns);
         void SetPaused(bool paused);
         bool Finalize();
+        // True when the output is a regular (non fragmented) MP4: a file that
+        // was never finalized has no moov index and is not playable as-is.
+        // Fragmented output stays playable up to the last written fragment.
+        bool UsesRegularMp4() const { return m_forceRegularMp4; }
 
         bool IsOpen() const { return m_writer != nullptr; }
         int64_t VideoSamples() const { return m_videoSamples; }

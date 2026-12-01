@@ -83,19 +83,42 @@ namespace recrec
     {
         std::vector<int16_t> mixed(kFramesPerTick * kChannels);
 
+        // The output timeline must advance at exactly one tick per 10 ms of
+        // wall clock (steady_clock == QPC on Windows). The previous logic
+        // emitted a tick whenever either queue had data, which let the
+        // timeline run ahead of real time as soon as the two capture streams
+        // drifted out of phase (they are independent threads on independent
+        // endpoints): each tick that found one queue empty padded it with
+        // silence, so the audio track ended up longer than the video and the
+        // padding ticks were audible holes (choppy sound, A/V desync). Paced
+        // on the wall clock, a source that is behind contributes silence only
+        // for the ticks it actually missed, and the track stays exactly as
+        // long as the recording.
+        // One tick = kFramesPerTick frames at kSampleRate (480 / 48000 = 10 ms).
+        // The division must happen in nanoseconds: seconds / 100 truncates
+        // to zero and the loop would free-run.
+        auto const tickInterval = std::chrono::steady_clock::duration{
+            std::chrono::nanoseconds{ int64_t{ kFramesPerTick } * 1'000'000'000 / kSampleRate }};
+        auto next = std::chrono::steady_clock::now();
+
         while (m_running)
         {
-            bool hasData = false;
+            auto now = std::chrono::steady_clock::now();
+            if (now < next)
             {
-                std::lock_guard lock(m_mutex);
-                hasData = !m_microphone.empty() || !m_system.empty();
-            }
-
-            if (!hasData)
-            {
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                auto nap = std::chrono::duration_cast<std::chrono::milliseconds>(next - now);
+                std::this_thread::sleep_for(
+                    std::min(nap + std::chrono::milliseconds(1),
+                        std::chrono::milliseconds(5)));
                 continue;
             }
+
+            // Late by one or more ticks: emit them to catch up, but after a
+            // long stall resynchronise instead of replaying a burst of stale
+            // ticks (the captures insert their own silence past that point).
+            next += tickInterval;
+            if (now - next > std::chrono::milliseconds(500))
+                next = now + tickInterval;
 
             {
                 std::lock_guard lock(m_mutex);

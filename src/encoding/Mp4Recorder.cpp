@@ -305,6 +305,26 @@ namespace recrec
         if (!texture || !m_writer)
             return false;
 
+        // Test hook (RECREC_TEST_ENCODER_STALL_MS): stalls the frame path
+        // once per process, emulating an overloaded encoder so the UI stall
+        // warning can be verified end to end.
+        static std::atomic<bool> stallHookChecked{ false };
+        if (!stallHookChecked.exchange(true))
+        {
+            wchar_t value[16]{};
+            auto size = GetEnvironmentVariableW(
+                L"RECREC_TEST_ENCODER_STALL_MS", value, 16);
+            if (size > 0)
+            {
+                auto ms = wcstol(value, nullptr, 10);
+                if (ms > 0)
+                {
+                    Log(L"Recorder: test encoder stall " + std::to_wstring(ms) + L"ms");
+                    Sleep(static_cast<DWORD>(ms));
+                }
+            }
+        }
+
         // The MP4 muxer interleaves audio and video. If a video sample is
         // handed over while the matching audio is still queued, the muxer can
         // block inside WriteSample; the audio thread would then be waiting for
@@ -740,6 +760,20 @@ namespace recrec
 
     bool Mp4Recorder::Finalize()
     {
+        // Test hook (RECREC_TEST_FINALIZE_HANG=1): emulates a muxer that
+        // never comes back, so the stop-time rescue path can be verified.
+        {
+            wchar_t value[8]{};
+            auto size = GetEnvironmentVariableW(
+                L"RECREC_TEST_FINALIZE_HANG", value, 8);
+            if (size == 1 && value[0] == L'1')
+            {
+                Log(L"Recorder: test finalize hang requested");
+                while (true)
+                    Sleep(1000);
+            }
+        }
+
         // Stop accepting audio, then drain the queued samples before finalizing.
         m_audioEnabled = false;
         StopAudioWriter();

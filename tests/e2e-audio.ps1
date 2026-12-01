@@ -449,7 +449,13 @@ function Start-Tone([double]$seconds = 20) {
 }
 
 function Get-VideoInfo([string]$path) {
-    $durationText = ((& ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 $path) -join '').Trim()
+    # Duration of the VIDEO stream, not the container: ffprobe's format
+    # duration is the longest track, so a stretched audio track would be
+    # compared against itself and the A/V desync would pass unnoticed.
+    $durationText = ((& ffprobe -v error -select_streams v:0 -show_entries stream=duration -of default=noprint_wrappers=1:nokey=1 $path) -join '').Trim()
+    if (-not $durationText) {
+        $durationText = ((& ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 $path) -join '').Trim()
+    }
     $duration = 0.0
     [void][double]::TryParse($durationText, [System.Globalization.NumberStyles]::Float,
         [System.Globalization.CultureInfo]::InvariantCulture, [ref]$duration)

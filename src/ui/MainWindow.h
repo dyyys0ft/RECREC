@@ -64,7 +64,6 @@ namespace recrec
         void UpdateOutputLabel();
         void ToggleRecording();
         void StopRecording(bool allowPrompt);
-        void StopRecordingNow(bool allowPrompt);
         void ShowBusy(std::wstring const& text);
         void HideBusy();
         std::wstring AskTranscriptionLanguage();
@@ -146,6 +145,13 @@ namespace recrec
         std::chrono::steady_clock::time_point m_pauseBegan{};
         std::chrono::steady_clock::duration m_pausedTotal{};
         int64_t m_lastLogTick = 0;
+        // Stall / stuck-save reporting state.
+        bool m_stalled = false;
+        bool m_saving = false;
+        bool m_saveRescued = false;
+        bool m_saveFragmented = true;
+        std::chrono::steady_clock::time_point m_saveBegan{};
+        std::wstring m_savePath;
         std::atomic<int64_t> m_lastRecordingPreview{ 0 };
         std::atomic<bool> m_updateBusy{ false };
     };

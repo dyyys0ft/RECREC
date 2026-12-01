@@ -17,6 +17,7 @@ installer/whisper-payload/
 recordings/
 transcriptions/
 test-results/
+tools/audiocheck/recrec-audiocheck-report/
 *.mp4
 *.webm
 *.wav

@@ -403,6 +403,50 @@ namespace recrec
             m_busyPhase = (m_busyPhase + 1) % 4;
             m_busyText.Text(winrt::hstring(
                 m_busyBase + std::wstring(static_cast<size_t>(m_busyPhase), L'.')));
+
+            // Saving watchdog: the finalize runs off the UI thread, so this
+            // timer keeps firing while it works. If the encoder stalls the
+            // user is told instead of watching a spinner forever.
+            if (!m_saving)
+                return;
+            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - m_saveBegan).count();
+            if (elapsed <= 10)
+                return;
+            if (elapsed <= 45)
+            {
+                m_busyText.Text(winrt::hstring(Tr(
+                    L"Still saving (" + std::to_wstring(elapsed) +
+                    L"s) - the recording so far is safe",
+                    L"Sigue guardando (" + std::to_wstring(elapsed) +
+                    L"s) - lo grabado está a salvo")));
+                return;
+            }
+
+            // The encoder/muxer is stuck: hand the UI back and say where the
+            // file is. The save keeps trying in the background.
+            m_saveRescued = true;
+            m_saving = false;
+            HideBusy();
+            std::wstring rescue;
+            if (m_saveFragmented)
+            {
+                rescue = Tr(
+                    L"Saving got stuck - it continues in the background. What was recorded is already playable: ",
+                    L"El guardado se atascó - sigue en segundo plano. Lo grabado ya es reproducible: ");
+            }
+            else
+            {
+                // A regular MP4 without its final index is not playable yet:
+                // do not promise more than the file can do.
+                rescue = Tr(
+                    L"Saving got stuck - it continues in the background. The file stays incomplete until it finishes: ",
+                    L"El guardado se atascó - sigue en segundo plano. El archivo queda incompleto hasta que termine: ");
+            }
+            SetStatus(rescue + m_savePath);
+            m_statusText.Foreground(Brush(251, 191, 36));
+            Log(L"WATCHDOG: finalize stuck for " + std::to_wstring(elapsed) +
+                L"s; the UI was released and the save continues in the background");
         });
 
         m_countdownTimer = DispatcherTimer();
@@ -2329,6 +2373,36 @@ namespace recrec
                 Log(L"WATCHDOG: no frames for " + std::to_wstring(since) + L"ms");
         }
 
+        // A stall must be visible, not only in the log: if nothing has been
+        // encoded for 8 s the user is told here, including what is still
+        // safe (the audio keeps recording and stopping saves the file).
+        if (!m_paused && m_controller &&
+            m_controller->MillisecondsSinceLastFrame() > 8000)
+        {
+            if (!m_stalled)
+            {
+                m_stalled = true;
+                Log(L"WATCHDOG: showing the stall warning");
+            }
+            auto stalledSeconds = m_controller->MillisecondsSinceLastFrame() / 1000;
+            SetStatus(Tr(L"⚠ Stalled ", L"⚠ Atascada ") +
+                std::to_wstring(stalledSeconds) +
+                Tr(L"s - no new frames (", L"s - sin fotogramas nuevos (") +
+                std::to_wstring(m_controller->FramesWritten()) +
+                Tr(L" saved). Audio keeps recording; stop to keep what is captured.",
+                    L" guardados). El audio sigue grabando; detén para conservarlo."));
+            m_statusText.Foreground(Brush(251, 191, 36));
+            return;
+        }
+
+        if (m_stalled)
+        {
+            m_stalled = false;
+            Log(L"WATCHDOG: frames resumed");
+            SetStatus(Tr(L"Recovered - the recording continues",
+                L"Recuperada - la grabación continúa"));
+        }
+
         if (m_paused)
         {
             SetStatus(Tr(L"Paused  ", L"En pausa  ") +
@@ -2699,26 +2773,15 @@ namespace recrec
         if (!m_recording || !m_controller)
             return;
 
-        // Saving finalizes the MP4 synchronously; show the loader first and
-        // let the UI paint it before the blocking work starts.
-        ShowBusy(Tr(L"Saving video...", L"Guardando video..."));
-        m_window.DispatcherQueue().TryEnqueue([this, allowPrompt]
-        {
-            StopRecordingNow(allowPrompt);
-            HideBusy();
-        });
-    }
+        if (m_saving)
+            return; // a save is already finishing (or stuck in the background)
 
-    void MainWindow::StopRecordingNow(bool allowPrompt)
-    {
-        if (m_countdownActive)
-            CancelCountdown();
-
-        if (!m_recording || !m_controller)
-            return;
-
+        // The visible part of stopping happens immediately: the UI must be
+        // correct even if the encoder below takes a long time to hand the
+        // file back.
         HideHud();
         m_paused = false;
+        m_stalled = false;
         if (m_controller)
             m_controller->SetPaused(false);
         if (m_previewCard)
@@ -2728,24 +2791,14 @@ namespace recrec
         }
         m_recording = false;
         m_timer.Stop();
-        try
-        {
-            m_controller->Stop();
-        }
-        catch (std::exception const& ex)
-        {
-            auto message = Tr(
-                L"The recording could not be finalized correctly:\n\n",
-                L"La grabación no se pudo finalizar correctamente:\n\n");
-            message += std::wstring(winrt::to_hstring(ex.what()).c_str());
-            MessageBoxW(nullptr, message.c_str(), L"recrec",
-                MB_OK | MB_ICONWARNING);
-        }
+        m_startButton.Content(box_value(winrt::hstring(
+            Tr(L"Start recording", L"Iniciar grabaci\u00f3n"))));
+        m_startButton.Background(Brush(139, 92, 246));
+        m_startButton.Foreground(Brush(18, 10, 34));
 
-        std::wstring savedPath = m_controller->OutputPath();
-        bool saved = true;
-        UpdateOutputLabel();
-
+        // Where the file ends up. With "ask for a name" the picker runs now,
+        // on the UI thread, before any blocking work starts.
+        auto finalPath = m_controller->OutputPath();
         if (m_controller->UsingTemporaryOutput())
         {
             std::wstring defaultPath;
@@ -2756,7 +2809,7 @@ namespace recrec
                 defaultPath = (std::filesystem::path(m_settings->outputDir) /
                     L"recording.mp4").wstring();
 
-            auto finalPath = defaultPath;
+            finalPath = defaultPath;
             Log(L"Stop: asking for filename");
             if (allowPrompt && m_settings->askFileName && !m_shuttingDown)
             {
@@ -2764,43 +2817,77 @@ namespace recrec
                 if (PickSaveFile(defaultPath, chosen))
                     finalPath = chosen;
             }
-
-            std::wstring commitError;
-            if (m_controller->CommitOutput(finalPath, commitError))
-            {
-                savedPath = finalPath;
-            }
-            else
-            {
-                saved = false;
-                if (!m_shuttingDown)
-                    SetStatus(commitError.empty() ? Tr(L"Could not save the recording", L"No se pudo guardar la grabaci\u00f3n") : commitError);
-            }
         }
+        m_savePath = finalPath.empty() ? m_controller->OutputPath() : finalPath;
+        m_saveFragmented = m_controller->OutputIsFragmented();
 
         if (m_shuttingDown)
-            return;
-
-        m_startButton.Content(box_value(winrt::hstring(Tr(L"Start recording", L"Iniciar grabaci\u00f3n"))));
-        m_startButton.Background(Brush(139, 92, 246));
-        m_startButton.Foreground(Brush(18, 10, 34));
-        if (saved)
-            SetStatus(Tr(L"Saved", L"Guardado"));
-        if (m_isActive)
-            StartPreview();
-        else
-            StopPreview();
-        TrimMemory();
-
-        if (!savedPath.empty())
         {
-            auto hadAudio = m_settings->audioSource != L"none" ||
-                m_settings->systemAudio;
-            if (saved && hadAudio && !m_shuttingDown)
-                PromptTranscribeRecording(savedPath);
-            else
-                RevealInExplorer(savedPath);
+            // Exit path: finish synchronously, exactly like before.
+            std::wstring commitError;
+            if (!m_controller->StopAndCommit(finalPath, commitError) &&
+                !m_savePath.empty())
+                Log(L"Stop: " + commitError);
+            return;
         }
+
+        // The heavy part (thread joins, MP4 finalize, file move) runs off the
+        // UI thread: a stuck encoder triggers the saving watchdog in the busy
+        // timer instead of freezing the window forever.
+        m_saving = true;
+        m_saveRescued = false;
+        m_saveBegan = std::chrono::steady_clock::now();
+        ShowBusy(Tr(L"Saving video...", L"Guardando video..."));
+
+        std::thread([this, finalPath]
+        {
+            std::wstring commitError;
+            auto saved = m_controller->StopAndCommit(finalPath, commitError);
+
+            m_window.DispatcherQueue().TryEnqueue(
+                [this, finalPath, saved, commitError]
+            {
+                m_saving = false;
+                HideBusy();
+
+                if (m_shuttingDown)
+                    return;
+
+                if (!saved)
+                {
+                    SetStatus(commitError.empty()
+                        ? Tr(L"Could not save the recording",
+                            L"No se pudo guardar la grabaci\u00f3n")
+                        : commitError);
+                    if (m_isActive)
+                        StartPreview();
+                    else
+                        StopPreview();
+                    return;
+                }
+
+                UpdateOutputLabel();
+                SetStatus(Tr(L"Saved", L"Guardado"));
+                if (m_isActive)
+                    StartPreview();
+                else
+                    StopPreview();
+                TrimMemory();
+
+                if (m_recording)
+                    return; // a new recording is already running: leave it alone
+
+                auto savedPath = finalPath.empty() ? m_savePath : finalPath;
+                if (savedPath.empty())
+                    return;
+                auto hadAudio = m_settings->audioSource != L"none" ||
+                    m_settings->systemAudio;
+                if (hadAudio && !m_saveRescued)
+                    PromptTranscribeRecording(savedPath);
+                else
+                    RevealInExplorer(savedPath);
+            });
+        }).detach();
     }
 
     void MainWindow::ShowBusy(std::wstring const& text)

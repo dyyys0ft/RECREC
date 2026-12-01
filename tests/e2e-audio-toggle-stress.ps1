@@ -299,7 +299,12 @@ function New-ToneWav([string]$path, [double]$seconds) {
 }
 
 function Get-Duration([string]$path) {
-    $text = ((& ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 $path) -join '').Trim()
+    # Video stream duration, not the container: the container reports the
+    # longest track, so a stretched audio track would hide the A/V desync.
+    $text = ((& ffprobe -v error -select_streams v:0 -show_entries stream=duration -of default=noprint_wrappers=1:nokey=1 $path) -join '').Trim()
+    if (-not $text) {
+        $text = ((& ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 $path) -join '').Trim()
+    }
     $value = 0.0
     [void][double]::TryParse($text, [System.Globalization.NumberStyles]::Float,
         [System.Globalization.CultureInfo]::InvariantCulture, [ref]$value)

@@ -227,6 +227,10 @@ namespace recrec
         FrameSink frameSink,
         std::wstring& error)
     {
+        // Serialised against StopAndCommit: after a stuck save has been
+        // rescued the finalize keeps running in the background while the
+        // user may already be starting the next recording.
+        std::lock_guard lock(m_stateMutex);
         if (m_active)
         {
             error = L"A recording is already in progress.";
@@ -668,36 +672,99 @@ namespace recrec
 
     void RecordingController::Stop()
     {
-        if (!m_active)
-            return;
+        // Shutdown path: finalize in place, no rename, drop the file only
+        // when the muxer reports a real failure.
+        std::wstring error;
+        StopAndCommit(std::wstring{}, error);
+    }
 
-        m_active = false;
-        if (m_capture)
-            m_capture->Stop();
-        if (m_audio)
-            m_audio->Stop();
-        if (m_loopback)
-            m_loopback->Stop();
-        if (m_mixer)
-            m_mixer->Stop();
+    bool RecordingController::StopAndCommit(
+        std::wstring const& finalPath,
+        std::wstring& error)
+    {
+        // Phase 1 (quick, serialised): stop the sources and take exclusive
+        // ownership of the recorder and the output path. After this section
+        // a new recording can start even while the finalize below is still
+        // running (or stuck) for the previous one.
+        std::shared_ptr<Mp4Recorder> recorder;
+        std::wstring outputPath;
+        bool usingTemp = false;
+        {
+            std::lock_guard lock(m_stateMutex);
+            if (!m_active && !m_recorder)
+                return true; // nothing was running
 
-        m_capture.reset();
-        m_audio.reset();
-        m_loopback.reset();
-        m_mixer.reset();
+            m_active = false;
+            if (m_capture)
+                m_capture->Stop();
+            if (m_audio)
+                m_audio->Stop();
+            if (m_loopback)
+                m_loopback->Stop();
+            if (m_mixer)
+                m_mixer->Stop();
 
-        auto finalized = true;
-        if (m_recorder)
-            finalized = m_recorder->Finalize();
+            m_capture.reset();
+            m_audio.reset();
+            m_loopback.reset();
+            m_mixer.reset();
+
+            recorder = std::move(m_recorder);
+            m_scaler.reset();
+            m_converter.reset();
+            outputPath = m_outputPath;
+            usingTemp = m_usingTemp && !m_outputPath.empty();
+            m_outputPath.clear();
+            m_usingTemp = false;
+            m_framesWritten = 0;
+        }
+
+        if (!recorder)
+            return true;
+
+        if (usingTemp && finalPath.empty())
+        {
+            error = L"No output filename was selected.";
+            return false;
+        }
+
+        // Phase 2 (potentially slow, unserialised): finalize the MP4 and
+        // move it to its final name. Callers run this off their UI thread so
+        // a stuck encoder cannot freeze the app.
+        auto finalized = recorder->Finalize();
         if (!finalized)
         {
             Log(L"Recorder: finalize failed; removing unusable output");
-            if (!m_outputPath.empty())
-                DeleteFileW(m_outputPath.c_str());
+            if (!outputPath.empty())
+                DeleteFileW(outputPath.c_str());
+            error = L"The recording could not be finalized correctly.";
+            return false;
         }
-        m_recorder.reset();
-        m_scaler.reset();
-        m_converter.reset();
+
+        if (!usingTemp || finalPath == outputPath)
+            return true;
+
+        try
+        {
+            std::filesystem::create_directories(
+                std::filesystem::path(finalPath).parent_path());
+        }
+        catch (...)
+        {
+        }
+
+        if (!MoveFileExW(outputPath.c_str(), finalPath.c_str(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED))
+        {
+            error = L"Could not move the recording to the selected filename.";
+            return false;
+        }
+        return true;
+    }
+
+    bool RecordingController::OutputIsFragmented() const
+    {
+        return m_recorder && !m_recorder->UsesRegularMp4();
     }
 
     bool RecordingController::CommitOutput(

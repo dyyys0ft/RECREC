@@ -6,6 +6,7 @@
 #include <d3d11.h>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <winrt/base.h>
 
@@ -25,6 +26,11 @@ namespace recrec
 
         bool Start(SourceInfo const& source, FrameSink frameSink, std::wstring& error);
         void Stop();
+        // Stops the sources, finalizes the MP4 and moves it to finalPath.
+        // The finalize runs after the shared state has been handed over, so
+        // it can safely take arbitrarily long (a new recording can start,
+        // and the UI thread never blocks on it).
+        bool StopAndCommit(std::wstring const& finalPath, std::wstring& error);
         void SetPaused(bool paused);
         void SetMicrophoneEnabled(bool enabled);
         bool ToggleMicrophone();
@@ -42,6 +48,9 @@ namespace recrec
         bool IsRecording() const { return m_active; }
         bool UsingTemporaryOutput() const { return m_usingTemp; }
         std::wstring const& OutputPath() const { return m_outputPath; }
+        // True when the current output is fragmented MP4 (playable even if
+        // the finalize never completes).
+        bool OutputIsFragmented() const;
 
         static std::wstring BuildOutputPath(Settings const& settings, SourceInfo const& source);
 
@@ -59,6 +68,8 @@ namespace recrec
         bool m_usingTemp = false;
         std::function<void(std::wstring const&)> m_unexpectedStop;
         std::atomic_bool m_unexpectedNotified{ false };
+        // Serialises Start() against the teardown half of StopAndCommit().
+        std::mutex m_stateMutex;
         std::atomic_bool m_microphoneEnabled{ true };
         std::atomic_bool m_systemEnabled{ true };
         std::atomic<float> m_microphoneLevel{ 0.0f };

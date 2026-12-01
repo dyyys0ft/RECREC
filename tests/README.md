@@ -149,6 +149,22 @@ Comprueba por cada prueba:
 Las ventanas de estrés las crea la propia prueba (WinForms animado) y se
 destruyen al terminar.
 
+
+## Bloqueos / atascos (tests\e2e-stall.ps1)
+
+Comprueba que la app **nunca se congela en silencio**, usando los ganchos de
+prueba compilados dentro del exe:
+
+| Test | Qué hace |
+| --- | --- |
+| S1 | `RECREC_TEST_ENCODER_STALL_MS` detiene el hilo de vídeo 15 s: la UI debe mostrar el aviso visible de atasco (segundos sin fotogramas, fotogramas guardados y qué sigue grabando), anunciar la recuperación y finalizar bien |
+| S2 | `RECREC_TEST_FINALIZE_HANG` hace que `Finalize()` no vuelva nunca: a los 10 s el loader avisa de que sigue guardando, la ventana sigue respondiendo (`SendMessageTimeout`), y a los 45 s la UI se libera indicando dónde está el archivo; el MP4 fragmentado queda reproducible |
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tests\e2e-stall.ps1
+powershell -ExecutionPolicy Bypass -File tests\e2e-stall.ps1 -Only S2 -StallMs 12000
+```
+
 ## Calidad de audio (tests\e2e-audio.ps1)
 
 Graba un **tono continuo de 440 Hz** y detecta cortes en el audio con

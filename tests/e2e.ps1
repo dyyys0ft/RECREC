@@ -477,8 +477,14 @@ function Get-VideoInfo([string]$path) {
         $obj = $json | ConvertFrom-Json
     }
     $stream = $obj.streams[0]
-    $durationText = ((& ffprobe -v error -show_entries format=duration `
+    # Video stream duration, not the container: the container reports the
+    # longest track, so a stretched audio track would hide the A/V desync.
+    $durationText = ((& ffprobe -v error -select_streams v:0 -show_entries stream=duration `
         -of default=noprint_wrappers=1:nokey=1 $path) -join '').Trim()
+    if (-not $durationText) {
+        $durationText = ((& ffprobe -v error -show_entries format=duration `
+            -of default=noprint_wrappers=1:nokey=1 $path) -join '').Trim()
+    }
     $duration = 0.0
     [void][double]::TryParse($durationText,
         [System.Globalization.NumberStyles]::Float,
