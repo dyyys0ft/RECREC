@@ -344,6 +344,7 @@ Fields:
   "fps": 10,
   "outputHeight": 720,
   "audioSource": "default",
+  "microphoneEnabled": true,
   "captureCursor": true,
   "askFileName": false,
   "systemAudio": true,

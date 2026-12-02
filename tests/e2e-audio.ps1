@@ -352,6 +352,9 @@ function Write-TestSettings([string]$audioSource, [bool]$systemAudio, [int]$fps 
     $settings = $script:originalSettings | ConvertFrom-Json
     $settings.audioSource = $audioSource
     $settings.systemAudio = $systemAudio
+    # The "Microphone" check box: these scenarios want the microphone on
+    # unless the audioSource wrapper says otherwise (none/loopback = no mic).
+    $settings.microphoneEnabled = ($audioSource -ne 'none' -and $audioSource -ne 'loopback')
     $settings.webcamEnabled = $false
     $settings.showHud = $false
     $settings.recordHud = $false

@@ -126,6 +126,22 @@ namespace recrec
                     settings.outputHeight = static_cast<int>(json.GetNamedNumber(L"outputHeight"));
                 if (json.HasKey(L"audioSource"))
                     settings.audioSource = json.GetNamedString(L"audioSource").c_str();
+                if (json.HasKey(L"microphoneEnabled"))
+                    settings.microphoneEnabled = json.GetNamedBoolean(L"microphoneEnabled");
+                else
+                {
+                    // Settings from before the "Microphone" check box used the
+                    // device selection to disable audio. Translate them.
+                    if (settings.audioSource == L"none")
+                        settings.microphoneEnabled = false;
+                    else if (settings.audioSource == L"loopback")
+                    {
+                        settings.microphoneEnabled = false;
+                        settings.systemAudio = true;
+                    }
+                    if (settings.audioSource == L"none" || settings.audioSource == L"loopback")
+                        settings.audioSource = L"default";
+                }
                 if (json.HasKey(L"captureCursor"))
                     settings.captureCursor = json.GetNamedBoolean(L"captureCursor");
                 if (json.HasKey(L"askFileName"))
@@ -228,6 +244,7 @@ namespace recrec
         json.SetNamedValue(L"fps", JsonValue::CreateNumberValue(fps));
         json.SetNamedValue(L"outputHeight", JsonValue::CreateNumberValue(outputHeight));
         json.SetNamedValue(L"audioSource", JsonValue::CreateStringValue(winrt::hstring(audioSource)));
+        json.SetNamedValue(L"microphoneEnabled", JsonValue::CreateBooleanValue(microphoneEnabled));
         json.SetNamedValue(L"captureCursor", JsonValue::CreateBooleanValue(captureCursor));
         json.SetNamedValue(L"askFileName", JsonValue::CreateBooleanValue(askFileName));
         json.SetNamedValue(L"systemAudio", JsonValue::CreateBooleanValue(systemAudio));

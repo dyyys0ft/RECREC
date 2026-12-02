@@ -1312,9 +1312,54 @@ namespace recrec
         // Transcription is a follow-up action, so it lives under the preview
         // in the left column (appended below, after the start button).
 
+        // Microphone: a check box decides whether it is recorded, and while it
+        // is checked the combo shows (and picks) the device it comes from.
         auto micRow = Grid();
         micRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
         micRow.ColumnDefinitions().Append(Col(GridLength{ 190, GridUnitType::Pixel }));
+
+        m_microphoneBox = CheckBox();
+        m_microphoneBox.Content(box_value(winrt::hstring(
+            Tr(L"Microphone", L"Micrófono"))));
+        m_microphoneBox.IsChecked(m_settings->microphoneEnabled);
+        m_microphoneBox.VerticalAlignment(VerticalAlignment::Center);
+        ToolTipService::SetToolTip(m_microphoneBox, box_value(winrt::hstring(Tr(
+            L"Record the microphone. When checked, the combo on the right chooses which device it records from.",
+            L"Graba el micrófono. Si está marcado, el desplegable de la derecha elige de qué dispositivo se graba."))));
+        m_microphoneBox.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            auto checked = m_microphoneBox.IsChecked();
+            m_settings->microphoneEnabled = checked ? checked.Value() : false;
+            m_settings->Save();
+            if (m_micBox)
+                m_micBox.Visibility(m_settings->microphoneEnabled
+                    ? Visibility::Visible : Visibility::Collapsed);
+        });
+        micRow.Children().Append(m_microphoneBox);
+
+        m_micBox = ComboBox();
+        m_micBox.HorizontalAlignment(HorizontalAlignment::Stretch);
+        m_micBox.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
+        {
+            auto index = m_micBox.SelectedIndex();
+            if (index >= 0 && index < static_cast<int>(m_micIds.size()))
+            {
+                m_settings->audioSource = m_micIds[index];
+                m_settings->Save();
+            }
+        });
+        Grid::SetColumn(m_micBox, 1);
+        m_micBox.Visibility(m_settings->microphoneEnabled
+            ? Visibility::Visible : Visibility::Collapsed);
+        micRow.Children().Append(m_micBox);
+        auto audioSection = MakeSection(Tr(L"AUDIO", L"AUDIO"));
+        audioSection.Content.Children().Append(micRow);
+
+        // Computer audio: what is heard on the speakers. The combo on the
+        // right is the level recorded from the loopback.
+        auto gainRow = Grid();
+        gainRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
+        gainRow.ColumnDefinitions().Append(Col(GridLength{ 190, GridUnitType::Pixel }));
         m_systemAudioBox = CheckBox();
         m_systemAudioBox.Content(box_value(winrt::hstring(
             Tr(L"Computer audio", L"Audio del ordenador"))));
@@ -1326,37 +1371,12 @@ namespace recrec
             m_settings->Save();
         });
         m_systemAudioBox.VerticalAlignment(VerticalAlignment::Center);
-        micRow.Children().Append(m_systemAudioBox);
-
-        m_micBox = ComboBox();
-        m_micBox.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
-        {
-            auto index = m_micBox.SelectedIndex();
-            if (index >= 0 && index < static_cast<int>(m_micIds.size()))
-            {
-                m_settings->audioSource = m_micIds[index];
-                m_settings->Save();
-            }
-        });
-        Grid::SetColumn(m_micBox, 1);
-        micRow.Children().Append(m_micBox);
-        auto audioSection = MakeSection(Tr(L"AUDIO", L"AUDIO"));
-        audioSection.Content.Children().Append(micRow);
+        gainRow.Children().Append(m_systemAudioBox);
+        audioSection.Content.Children().Append(gainRow);
 
         // Recorded computer audio reflects the raw mix level of the default
         // output, which can be far below what is heard live (player volume,
         // loudness enhancements). The boost lets the user restore it.
-        auto gainRow = Grid();
-        gainRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
-        gainRow.ColumnDefinitions().Append(Col(GridLength{ 190, GridUnitType::Pixel }));
-        auto gainLabel = Label(Tr(L"Computer audio level", L"Nivel del audio del ordenador"),
-            11.5, Brush(241, 236, 250));
-        gainLabel.VerticalAlignment(VerticalAlignment::Center);
-        ToolTipService::SetToolTip(gainLabel, box_value(winrt::hstring(Tr(
-            L"What you hear also depends on the player and speaker volume; raise this if the recording is quieter than the live sound.",
-            L"Lo que oyes depende también del reproductor y los altavoces; sube esto si la grabación suena más baja que el sonido real."))));
-        gainRow.Children().Append(gainLabel);
-
         m_systemGainBox = ComboBox();
         m_systemGainBox.HorizontalAlignment(HorizontalAlignment::Stretch);
         m_systemGainBox.Items().Append(box_value(winrt::hstring(
@@ -1368,6 +1388,9 @@ namespace recrec
         m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(L"+30 dB", L"+30 dB"))));
         m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(L"+36 dB (maximum)", L"+36 dB (máximo)"))));
         m_systemGainBox.SelectedIndex(m_settings->systemGainDb / 6);
+        ToolTipService::SetToolTip(m_systemGainBox, box_value(winrt::hstring(Tr(
+            L"Computer audio level: raise it if the recording sounds quieter than what you heard live.",
+            L"Nivel del audio del ordenador: súbelo si la grabación suena más baja que lo que oíste."))));
         m_systemGainBox.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
         {
             auto index = m_systemGainBox.SelectedIndex();
@@ -1379,7 +1402,6 @@ namespace recrec
         });
         Grid::SetColumn(m_systemGainBox, 1);
         gainRow.Children().Append(m_systemGainBox);
-        audioSection.Content.Children().Append(gainRow);
         bottom.Children().Append(audioSection.Box);
 
         auto outputRow = Grid();
@@ -1629,6 +1651,11 @@ namespace recrec
         if (m_profileBox)
             m_profileBox.SelectedIndex(DeriveProfile());
         m_askNameBox.IsChecked(m_settings->askFileName);
+        if (m_microphoneBox)
+            m_microphoneBox.IsChecked(m_settings->microphoneEnabled);
+        if (m_micBox)
+            m_micBox.Visibility(m_settings->microphoneEnabled
+                ? Visibility::Visible : Visibility::Collapsed);
         m_systemAudioBox.IsChecked(m_settings->systemAudio);
         if (m_systemGainBox)
             m_systemGainBox.SelectedIndex(m_settings->systemGainDb / 6);
@@ -1928,14 +1955,8 @@ namespace recrec
             Tr(L"Default microphone", L"Micr\u00f3fono predeterminado"))));
         m_micIds.push_back(L"default");
 
-        m_micBox.Items().Append(box_value(winrt::hstring(
-            Tr(L"System audio (loopback)", L"Audio del sistema (loopback)"))));
-        m_micIds.push_back(L"loopback");
-
-        m_micBox.Items().Append(box_value(winrt::hstring(
-            Tr(L"No audio", L"Sin audio"))));
-        m_micIds.push_back(L"none");
-
+        // Only real microphone devices are listed: "microphone on/off" and
+        // "computer audio" are their own check boxes in the AUDIO section.
         auto devices = WasapiCapture::EnumerateMicrophones();
         for (auto const& device : devices)
         {
@@ -2329,7 +2350,7 @@ namespace recrec
                    L"Codificaci\u00f3n por hardware: Intel Quick Sync / NVIDIA NVENC / AMD AMF cuando est\u00e9 disponible"),
                 10, false);
             add(Tr(L"JSON settings - CMake - Git", L"Ajustes JSON - CMake - Git"), 10, false);
-            add(Tr(L"Version 0.1.0", L"Versi\u00f3n 0.1.0"), 10, false);
+            add(Tr(L"Version ", L"Versi\u00f3n ") + Updater::CurrentVersion(), 10, false);
 
             dialog.Content(panel);
             co_await dialog.ShowAsync();

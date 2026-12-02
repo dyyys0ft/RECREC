@@ -391,7 +391,8 @@ namespace recrec
             }
 
             auto audioEnabled = m_settings->audioSource != L"none";
-            auto micEnabled = audioEnabled && m_settings->audioSource != L"loopback";
+            auto micEnabled = audioEnabled && m_settings->microphoneEnabled &&
+                m_settings->audioSource != L"loopback";
             auto systemEnabled = m_settings->systemAudio || m_settings->audioSource == L"loopback";
             auto anyAudio = micEnabled || systemEnabled;
             m_microphoneEnabled = micEnabled;

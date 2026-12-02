@@ -9,7 +9,12 @@ namespace recrec
         std::wstring outputDir;
         int fps = 10;
         int outputHeight = 1080; // 0 = source, 480, 720, 1080
-        std::wstring audioSource = L"default"; // default | none | loopback | device id
+        // Microphone device id, or "default" for the system default. The
+        // old "none"/"loopback" values are migrated on load.
+        std::wstring audioSource = L"default";
+        // Record the microphone at all. When false the mic device list is
+        // hidden in the UI and only the computer audio is captured.
+        bool microphoneEnabled = true;
         bool captureCursor = true;
         bool askFileName = false;
         bool systemAudio = true;
@@ -33,7 +38,7 @@ namespace recrec
         // h264 = compatible with everything (default). hevc = ~50 % smaller
         // files, needs Windows 10 with the HEVC extension or Windows 11.
         std::wstring codec = L"h264";
-        // Boost applied to the recorded computer audio (0..24 dB, step 6).
+        // Boost applied to the recorded computer audio (0..36 dB, step 6).
         // What the loopback captures is the raw mix level, which can be much
         // quieter than what is heard through the speakers (player volume,
         // loudness enhancements); this restores the recorded level.
