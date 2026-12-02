@@ -168,6 +168,8 @@ namespace recrec
                     settings.bitrate = static_cast<int>(json.GetNamedNumber(L"bitrate"));
                 if (json.HasKey(L"codec"))
                     settings.codec = std::wstring(json.GetNamedString(L"codec"));
+                if (json.HasKey(L"systemGainDb"))
+                    settings.systemGainDb = static_cast<int>(json.GetNamedNumber(L"systemGainDb"));
             }
             catch (...)
             {
@@ -187,6 +189,10 @@ namespace recrec
             settings.bitrate = 3'000'000;
         if (settings.codec != L"hevc")
             settings.codec = L"h264";
+        if (settings.systemGainDb < 0 || settings.systemGainDb % 6 != 0)
+            settings.systemGainDb = 0;
+        if (settings.systemGainDb > 36)
+            settings.systemGainDb = 36;
 
         if (!EnsureWritable(settings.outputDir))
         {
@@ -243,6 +249,7 @@ namespace recrec
         json.SetNamedValue(L"regionH", JsonValue::CreateNumberValue(regionH));
         json.SetNamedValue(L"bitrate", JsonValue::CreateNumberValue(bitrate));
         json.SetNamedValue(L"codec", JsonValue::CreateStringValue(codec));
+        json.SetNamedValue(L"systemGainDb", JsonValue::CreateNumberValue(systemGainDb));
 
         WriteFile(ConfigPath(), winrt::to_string(json.Stringify()));
     }

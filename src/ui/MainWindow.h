@@ -104,6 +104,7 @@ namespace recrec
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_countdownText{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::SwapChainPanel m_previewPanel{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::ComboBox m_micBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox m_systemGainBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::ComboBox m_resolutionBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::ComboBox m_fpsBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::ComboBox m_qualityBox{ nullptr };

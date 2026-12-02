@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cwchar>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -35,6 +36,25 @@ namespace recrec
             if (buffer.size() < bytes)
                 buffer.resize(bytes, 0);
             return buffer;
+        }
+
+        // Copy of the capture buffer with a gain applied, for the paths that
+        // write the loopback audio directly: the WASAPI packet buffer must
+        // not be modified in place.
+        uint8_t const* GainBuffer(uint8_t const* data, uint32_t bytes, float gain)
+        {
+            thread_local std::vector<uint8_t> buffer;
+            if (buffer.size() < bytes)
+                buffer.resize(bytes);
+            memcpy(buffer.data(), data, bytes);
+            auto samples = reinterpret_cast<int16_t*>(buffer.data());
+            auto count = bytes / sizeof(int16_t);
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                auto scaled = static_cast<int32_t>(samples[i] * gain);
+                samples[i] = static_cast<int16_t>(std::clamp(scaled, -32768, 32767));
+            }
+            return buffer.data();
         }
 
         bool IsFolderWritable(std::wstring const& folder)
@@ -450,13 +470,21 @@ namespace recrec
             m_capture->Closed = [this] { NotifyUnexpected(L"capture source closed"); };
             m_capture->Error = [this] { NotifyUnexpected(L"capture error"); };
 
+            // Recorded computer audio can be much quieter than what the user
+            // actually hears (player volume, loudness enhancements on the
+            // output device). The boost is set from the settings and applied
+            // to the loopback source on every path.
+            auto systemGain = static_cast<float>(
+                std::pow(10.0, m_settings->systemGainDb / 20.0));
+
             if (micEnabled && systemEnabled)
             {
                 auto mixer = std::make_shared<AudioMixer>(
                     [recorder](uint8_t const* data, uint32_t bytes, int64_t timestamp)
                     {
                         recorder->WriteAudio(data, bytes, timestamp);
-                    });
+                    },
+                    systemGain);
                 mixer->Start();
                 m_mixer = mixer;
 
@@ -558,11 +586,13 @@ namespace recrec
                 m_loopback = std::make_unique<WasapiCapture>(
                     std::wstring{},
                     true,
-                    [this, recorder](uint8_t const* data, uint32_t bytes, int64_t timestamp)
+                    [this, recorder, systemGain](uint8_t const* data, uint32_t bytes, int64_t timestamp)
                     {
                         if (m_systemEnabled)
                         {
                             UpdatePeak(m_systemLevel, data, bytes);
+                            if (systemGain != 1.0f)
+                                data = GainBuffer(data, bytes, systemGain);
                             recorder->WriteAudio(data, bytes, timestamp);
                         }
                         else

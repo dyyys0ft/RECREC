@@ -1309,6 +1309,44 @@ namespace recrec
         micRow.Children().Append(m_micBox);
         auto audioSection = MakeSection(Tr(L"AUDIO", L"AUDIO"));
         audioSection.Content.Children().Append(micRow);
+
+        // Recorded computer audio reflects the raw mix level of the default
+        // output, which can be far below what is heard live (player volume,
+        // loudness enhancements). The boost lets the user restore it.
+        auto gainRow = Grid();
+        gainRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
+        gainRow.ColumnDefinitions().Append(Col(GridLength{ 190, GridUnitType::Pixel }));
+        auto gainLabel = Label(Tr(L"Computer audio level", L"Nivel del audio del ordenador"),
+            11.5, Brush(241, 236, 250));
+        gainLabel.VerticalAlignment(VerticalAlignment::Center);
+        ToolTipService::SetToolTip(gainLabel, box_value(winrt::hstring(Tr(
+            L"What you hear also depends on the player and speaker volume; raise this if the recording is quieter than the live sound.",
+            L"Lo que oyes depende también del reproductor y los altavoces; sube esto si la grabación suena más baja que el sonido real."))));
+        gainRow.Children().Append(gainLabel);
+
+        m_systemGainBox = ComboBox();
+        m_systemGainBox.HorizontalAlignment(HorizontalAlignment::Stretch);
+        m_systemGainBox.Items().Append(box_value(winrt::hstring(
+            Tr(L"Normal (no boost)", L"Normal (sin realce)"))));
+        m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(L"+6 dB", L"+6 dB"))));
+        m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(L"+12 dB", L"+12 dB"))));
+        m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(L"+18 dB", L"+18 dB"))));
+        m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(L"+24 dB", L"+24 dB"))));
+        m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(L"+30 dB", L"+30 dB"))));
+        m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(L"+36 dB (maximum)", L"+36 dB (máximo)"))));
+        m_systemGainBox.SelectedIndex(m_settings->systemGainDb / 6);
+        m_systemGainBox.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
+        {
+            auto index = m_systemGainBox.SelectedIndex();
+            if (index >= 0)
+            {
+                m_settings->systemGainDb = index * 6;
+                m_settings->Save();
+            }
+        });
+        Grid::SetColumn(m_systemGainBox, 1);
+        gainRow.Children().Append(m_systemGainBox);
+        audioSection.Content.Children().Append(gainRow);
         bottom.Children().Append(audioSection.Box);
 
         auto outputRow = Grid();
@@ -1545,6 +1583,8 @@ namespace recrec
             m_profileBox.SelectedIndex(DeriveProfile());
         m_askNameBox.IsChecked(m_settings->askFileName);
         m_systemAudioBox.IsChecked(m_settings->systemAudio);
+        if (m_systemGainBox)
+            m_systemGainBox.SelectedIndex(m_settings->systemGainDb / 6);
         m_showHudBox.IsChecked(m_settings->showHud);
         m_webcamBox.IsChecked(m_settings->webcamEnabled);
         if (m_recordHudBox)

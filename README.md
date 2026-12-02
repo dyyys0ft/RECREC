@@ -354,11 +354,18 @@ Fields:
   "regionW": 0,
   "regionH": 0,
   "bitrate": 3000000,
-  "codec": "h264"
+  "codec": "h264",
+  "systemGainDb": 0
 }
 ```
 
 `outputHeight` can be `0` (source), `480`, `720`, or `1080`.
+`systemGainDb` boosts the recorded computer audio (0-36 dB in steps of 6).
+WASAPI loopback records the raw mix level of the default output device, which
+can be far below what is heard live (player at low session volume, loudness
+enhancements on the device). Raise this when the recording sounds much
+quieter than the live sound; a soft limiter keeps boosted peaks clean. It is
+also exposed as **Computer audio level** in the AUDIO section of the UI.
 `audioSource` can be `default`, `loopback`, `none`, or a WASAPI endpoint id.
 `systemAudio` mixes the default system-audio loopback with the selected
 microphone (on by default). `showHud` toggles the floating control.
