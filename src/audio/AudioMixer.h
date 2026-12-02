@@ -14,9 +14,10 @@ namespace recrec
     public:
         using Output = std::function<void(uint8_t const*, uint32_t, int64_t)>;
 
-        // systemGain boosts the system-audio source (1.0 = no boost) so the
-        // recorded level can match what the user actually hears.
-        explicit AudioMixer(Output output, float systemGain = 1.0f);
+        // The system source arrives already at the right level: the loopback
+        // callback applies the manual boost and the endpoint-volume
+        // compensation before calling AddSystem.
+        explicit AudioMixer(Output output);
         ~AudioMixer();
 
         void Start();
@@ -30,7 +31,6 @@ namespace recrec
         void Append(std::deque<int16_t>& target, uint8_t const* data, uint32_t bytes);
 
         Output m_output;
-        float m_systemGain = 1.0f;
         std::thread m_thread;
         std::atomic_bool m_running{ false };
         std::mutex m_mutex;

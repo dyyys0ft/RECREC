@@ -4,6 +4,7 @@
 
 #include <audioclient.h>
 #include <avrt.h>
+#include <endpointvolume.h>
 #include <propkeydef.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <mmdeviceapi.h>
@@ -141,6 +142,32 @@ namespace recrec
         }
 
         return result;
+    }
+
+    float WasapiCapture::DefaultRenderAttenuationDb()
+    {
+        com_ptr<IMMDeviceEnumerator> enumerator;
+        if (FAILED(CoCreateInstance(
+                __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                IID_PPV_ARGS(enumerator.put()))))
+            return 0.0f;
+
+        com_ptr<IMMDevice> device;
+        if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, device.put())) || !device)
+            return 0.0f;
+
+        com_ptr<IAudioEndpointVolume> volume;
+        if (FAILED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
+                reinterpret_cast<void**>(volume.put()))))
+            return 0.0f;
+
+        // The 0..1 volume scalar is perceptual, not a linear amplitude: at
+        // 20 % Windows attenuates by ~24 dB, not 14 dB. The dB value is what
+        // the audio engine actually applies to the audio.
+        float db = 0.0f;
+        if (FAILED(volume->GetMasterVolumeLevel(&db)) || db >= 0.0f)
+            return 0.0f;
+        return -db;
     }
 
     bool WasapiCapture::Start()

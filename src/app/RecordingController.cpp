@@ -6,6 +6,7 @@
 #include "encoding/Mp4Recorder.h"
 #include "graphics/FrameScaler.h"
 #include "graphics/Nv12Converter.h"
+#include "audio/SoftLimiter.h"
 #include "util/Log.h"
 
 #include <windows.h>
@@ -52,10 +53,68 @@ namespace recrec
             for (uint32_t i = 0; i < count; ++i)
             {
                 auto scaled = static_cast<int32_t>(samples[i] * gain);
-                samples[i] = static_cast<int16_t>(std::clamp(scaled, -32768, 32767));
+                samples[i] = static_cast<int16_t>(
+                    std::clamp(SoftLimit(scaled), -32768, 32767));
             }
             return buffer.data();
         }
+
+        // Loopback capture is taken after the Windows endpoint volume, so the
+        // captured level follows the speaker volume and the automatic ducking
+        // Windows applies while a microphone is in use. Dividing that volume
+        // back out makes the recording as loud as the source itself, whatever
+        // the speakers are set to. The volume is polled a few times per second
+        // (on the capture thread, which is COM initialised) and the gain is
+        // smoothed so changing it mid-recording does not click.
+        class SystemGain
+        {
+        public:
+            SystemGain(float manualGain, bool autoLevel)
+                : m_manual(manualGain)
+                , m_auto(autoLevel)
+                , m_target(manualGain)
+            {
+            }
+
+            float Next()
+            {
+                auto now = std::chrono::steady_clock::now();
+                if (now >= m_nextPoll)
+                {
+                    m_nextPoll = now + std::chrono::milliseconds(250);
+                    auto compensation = 1.0f;
+                    if (m_auto)
+                    {
+                        // Restore what the endpoint volume removed. Below
+                        // ~-24 dB the compensation would mostly amplify
+                        // quantization noise, so it is capped there.
+                        auto attenuation = std::clamp(
+                            WasapiCapture::DefaultRenderAttenuationDb(), 0.0f, 24.0f);
+                        compensation = std::pow(10.0f, attenuation / 20.0f);
+                    }
+                    m_target = m_manual * compensation;
+                }
+
+                if (!m_primed)
+                {
+                    m_current = m_target;
+                    m_primed = true;
+                }
+                else
+                {
+                    m_current += (m_target - m_current) * 0.1f;
+                }
+                return m_current;
+            }
+
+        private:
+            float m_manual = 1.0f;
+            bool m_auto = true;
+            float m_target = 1.0f;
+            float m_current = 1.0f;
+            bool m_primed = false;
+            std::chrono::steady_clock::time_point m_nextPoll{};
+        };
 
         bool IsFolderWritable(std::wstring const& folder)
         {
@@ -471,12 +530,14 @@ namespace recrec
             m_capture->Closed = [this] { NotifyUnexpected(L"capture source closed"); };
             m_capture->Error = [this] { NotifyUnexpected(L"capture error"); };
 
-            // Recorded computer audio can be much quieter than what the user
-            // actually hears (player volume, loudness enhancements on the
-            // output device). The boost is set from the settings and applied
-            // to the loopback source on every path.
-            auto systemGain = static_cast<float>(
-                std::pow(10.0, m_settings->systemGainDb / 20.0));
+            // Recorded computer audio is captured after the endpoint volume,
+            // so it used to be as quiet as the speakers happened to be set.
+            // SystemGain cancels that volume out (and the ducking Windows
+            // applies while a microphone is active) and then applies the
+            // manual boost from the settings, if any.
+            auto systemGain = std::make_shared<SystemGain>(
+                static_cast<float>(std::pow(10.0, m_settings->systemGainDb / 20.0)),
+                m_settings->autoLevel);
 
             if (micEnabled && systemEnabled)
             {
@@ -484,8 +545,7 @@ namespace recrec
                     [recorder](uint8_t const* data, uint32_t bytes, int64_t timestamp)
                     {
                         recorder->WriteAudio(data, bytes, timestamp);
-                    },
-                    systemGain);
+                    });
                 mixer->Start();
                 m_mixer = mixer;
 
@@ -512,10 +572,13 @@ namespace recrec
                 m_loopback = std::make_unique<WasapiCapture>(
                     std::wstring{},
                     true,
-                    [this, mixer](uint8_t const* data, uint32_t bytes, int64_t)
+                    [this, mixer, systemGain](uint8_t const* data, uint32_t bytes, int64_t)
                     {
                         if (m_systemEnabled)
                         {
+                            auto gain = systemGain->Next();
+                            if (gain != 1.0f)
+                                data = GainBuffer(data, bytes, gain);
                             UpdatePeak(m_systemLevel, data, bytes);
                             mixer->AddSystem(data, bytes, 0);
                         }
@@ -591,9 +654,10 @@ namespace recrec
                     {
                         if (m_systemEnabled)
                         {
+                            auto gain = systemGain->Next();
+                            if (gain != 1.0f)
+                                data = GainBuffer(data, bytes, gain);
                             UpdatePeak(m_systemLevel, data, bytes);
-                            if (systemGain != 1.0f)
-                                data = GainBuffer(data, bytes, systemGain);
                             recorder->WriteAudio(data, bytes, timestamp);
                         }
                         else

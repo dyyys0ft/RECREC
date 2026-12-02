@@ -11,6 +11,7 @@
       D  microphone + system audio while the screen encoder is under load
       E  same as D at 60 fps (heavier encoder backpressure)
       F  system audio only while the PC is silent (loopback sends no packets)
+      G  system audio at 50 % speaker volume (level must not follow it)
 
     For every file it reports codec/format, duration vs video, volume and the
     silent gaps detected inside the tone (a dropout shows up as a gap).
@@ -198,6 +199,60 @@ public static class AudioStressWindows
     }
 }
 '@ -ReferencedAssemblies System.Windows.Forms, System.Drawing
+
+# Default render endpoint volume, used by scenario G: loopback capture follows
+# the Windows output volume, so the app must cancel it out.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorComObject { }
+[ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumerator {
+  int EnumAudioEndpoints(int f, int s, out IntPtr c);
+  int GetDefaultAudioEndpoint(int f, int role, out IMMDevice d);
+  int GetDevice(string id, out IMMDevice d);
+  int RegisterEndpointNotificationCallback(IntPtr cb);
+  int UnregisterEndpointNotificationCallback(IntPtr cb);
+}
+[ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDevice {
+  int Activate(ref Guid iid, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+  int OpenPropertyStore(int access, out IntPtr store);
+  int GetId(out IntPtr id);
+  int GetState(out int state);
+}
+[ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume {
+  int RegisterControlChangeNotify(IntPtr cb);
+  int UnregisterControlChangeNotify(IntPtr cb);
+  int GetChannelCount(out uint n);
+  int SetMasterVolumeLevel(float db, ref Guid ctx);
+  int SetMasterVolumeLevelScalar(float level, ref Guid ctx);
+  int GetMasterVolumeLevel(out float db);
+  int GetMasterVolumeLevelScalar(out float level);
+  int SetChannelVolumeLevel(uint ch, float db, ref Guid ctx);
+  int SetChannelVolumeLevelScalar(uint ch, float level, ref Guid ctx);
+  int GetChannelVolumeLevel(uint ch, out float db);
+  int GetChannelVolumeLevelScalar(uint ch, out float level);
+  int SetMute(bool mute, ref Guid ctx);
+  int GetMute(out bool mute);
+}
+public static class RenderVolume
+{
+    static IAudioEndpointVolume Get()
+    {
+        var e = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+        IMMDevice d; Marshal.ThrowExceptionForHR(e.GetDefaultAudioEndpoint(0, 1, out d));
+        Guid iid = typeof(IAudioEndpointVolume).GUID;
+        object o; Marshal.ThrowExceptionForHR(d.Activate(ref iid, 1, IntPtr.Zero, out o));
+        return (IAudioEndpointVolume)o;
+    }
+    public static float GetLevel() { float v; Get().GetMasterVolumeLevelScalar(out v); return v; }
+    public static void SetLevel(float v) { var g = Guid.Empty; Get().SetMasterVolumeLevelScalar(v, ref g); }
+    public static bool GetMute() { bool m; Get().GetMute(out m); return m; }
+    public static void SetMute(bool m) { var g = Guid.Empty; Get().SetMute(m, ref g); }
+}
+'@
 
 [void][AudioE2E]::SetProcessDPIAware()
 
@@ -489,10 +544,14 @@ function Get-AudioQuality([string]$video, [string]$name) {
     if (-not (Test-Path $wav)) { return $null }
 
     $volume = 0.0
+    $meanVolume = 0.0
     $volOutput = cmd /c "ffmpeg -i `"$wav`" -af volumedetect -f null - 2>&1"
     foreach ($line in ($volOutput -split "`r?`n")) {
         if ($line -match 'max_volume:\s*(-?[\d.]+) dB') {
             $volume = [double]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
+        }
+        if ($line -match 'mean_volume:\s*(-?[\d.]+) dB') {
+            $meanVolume = [double]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
         }
     }
 
@@ -525,6 +584,7 @@ function Get-AudioQuality([string]$video, [string]$name) {
     return [pscustomobject]@{
         Wav = $wav
         MaxVolume = $volume
+        MeanVolume = $meanVolume
         Gaps = $gaps.ToArray()
         GapCount = $gaps.Count
         MaxGap = if ($gaps.Count -gt 0) { ($gaps | Measure-Object -Maximum).Maximum } else { 0.0 }
@@ -548,7 +608,8 @@ function Run-AudioTest {
         [bool]$Load,
         [bool]$MicContentCheck,
         [bool]$PlayTone = $true,
-        [bool]$ExpectSilence = $false
+        [bool]$ExpectSilence = $false,
+        [double]$MinToneDb = -38.0
     )
 
     Write-Step "$Name"
@@ -604,7 +665,10 @@ function Run-AudioTest {
         $label = if ($summary.Source -eq 'system') { 'system' } else { 'mic' }
         Add-Result $Name "$label discontinuities" '0' "$($summary.Discontinuities)" ($summary.Discontinuities -eq 0)
         if ($ExpectSilence) {
-            Add-Result $Name "$label silent fill" '>= 0' "$($summary.Gaps) gaps" ($summary.Gaps -gt 0)
+            # Silence can arrive two ways: the endpoint delivers silent
+            # packets (common), or it delivers nothing and the capture fills
+            # the gap itself. Either keeps the track in sync.
+            Add-Result $Name "$label silent fill" 'gaps > 0 or packets > 0' "$($summary.Gaps) gaps, $($summary.Packets) packets" (($summary.Gaps -gt 0) -or ($summary.Packets -gt 0))
         }
         else {
             Add-Result $Name "$label capture gaps" '0' "$($summary.Gaps)" ($summary.Gaps -eq 0)
@@ -635,15 +699,17 @@ function Run-AudioTest {
 
     $contentOk = $true
     if ($ExpectSilence) {
-        Add-Result $Name 'silence kept in sync' 'level <= -60 dB' "$($quality.MaxVolume) dB" ($quality.MaxVolume -le -60.0)
+        # Mean, not max: a stray click or notification during the recording
+        # must not fail the check, while real audio playing would raise it.
+        Add-Result $Name 'silence kept in sync' 'mean <= -60 dB' "$($quality.MeanVolume) dB (max $($quality.MaxVolume) dB)" ($quality.MeanVolume -le -60.0)
         return
     }
-    if ($MicContentCheck -and $quality.MaxVolume -lt -38.0) {
+    if ($MicContentCheck -and $quality.MaxVolume -lt $MinToneDb) {
         $contentOk = $false
         Write-Host "   note: the microphone did not pick up the tone (max $($quality.MaxVolume) dB); content check skipped" -ForegroundColor DarkYellow
     }
     else {
-        Add-Result $Name 'tone level' '> -38 dB' "$($quality.MaxVolume) dB" ($quality.MaxVolume -gt -38.0)
+        Add-Result $Name 'tone level' "> $MinToneDb dB" "$($quality.MaxVolume) dB" ($quality.MaxVolume -gt $MinToneDb)
     }
 
     if ($contentOk) {
@@ -686,6 +752,21 @@ try {
     if (Should-Run 'E') {
         Run-AudioTest -Name 'E-both-load60' -AudioSource 'default' -SystemAudio $true -Fps 60 -Load $true -MicContentCheck $false
     }
+    if (Should-Run 'G') {
+        # Windows applies the output volume before the loopback tap. At 50 %
+        # that used to cost ~10 dB; the app must cancel it out.
+        $script:originalVolume = [RenderVolume]::GetLevel()
+        $script:originalMute = [RenderVolume]::GetMute()
+        try {
+            [RenderVolume]::SetMute($false)
+            [RenderVolume]::SetLevel([float]0.5)
+            Run-AudioTest -Name 'G-volume50' -AudioSource 'none' -SystemAudio $true -Fps 30 -Load $false -MicContentCheck $false -MinToneDb -10.0
+        }
+        finally {
+            [RenderVolume]::SetLevel([float]$script:originalVolume)
+            [RenderVolume]::SetMute($script:originalMute)
+        }
+    }
     if (Should-Run 'F') {
         # Nothing playing: the loopback endpoint delivers no packets at all.
         # The capture must still produce an audio track as long as the video.
@@ -694,6 +775,10 @@ try {
 }
 finally {
     [AudioStressWindows]::Stop()
+    if ($script:originalVolume -ne $null) {
+        [RenderVolume]::SetLevel([float]$script:originalVolume)
+        [RenderVolume]::SetMute($script:originalMute)
+    }
     Kill-App
     if (-not $KeepSettings -and $script:originalSettings) {
         Set-Content $script:settingsPath $script:originalSettings -Encoding UTF8

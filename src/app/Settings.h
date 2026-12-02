@@ -38,11 +38,15 @@ namespace recrec
         // h264 = compatible with everything (default). hevc = ~50 % smaller
         // files, needs Windows 10 with the HEVC extension or Windows 11.
         std::wstring codec = L"h264";
-        // Boost applied to the recorded computer audio (0..36 dB, step 6).
-        // What the loopback captures is the raw mix level, which can be much
-        // quieter than what is heard through the speakers (player volume,
-        // loudness enhancements); this restores the recorded level.
+        // Extra boost applied on top of automatic level matching (0..36 dB,
+        // step 6). Only needed to record louder than the source itself.
         int systemGainDb = 0;
+        // Keep the recorded computer audio as loud as the source: loopback
+        // capture happens after the Windows output volume, so the endpoint
+        // volume is divided back out. False restores the old manual-only
+        // behaviour (used as a fallback if a driver already captures at
+        // unity).
+        bool autoLevel = true;
 
         static Settings Load();
         void Save() const;

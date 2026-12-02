@@ -1,10 +1,10 @@
 #include "audio/AudioMixer.h"
 
+#include "audio/SoftLimiter.h"
 #include "util/Log.h"
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <vector>
 
 namespace recrec
@@ -18,30 +18,10 @@ namespace recrec
         // If the encoder ever stalls, keep up to two seconds queued so a slow
         // write does not punch holes in the audio.
         constexpr size_t kMaxQueuedFrames = kSampleRate * 2;
-
-        // Soft-knee limiter above -3 dBFS. Content below the knee passes at
-        // unity: the previous fixed 0.7x headroom attenuated every mixed
-        // recording, which is part of why recorded system audio came out much
-        // quieter than the live sound. Peaks from summed or boosted sources
-        // are compressed smoothly here instead of hard-clipping.
-        constexpr int32_t kLimiterKnee = 23170;   // ~ -3 dBFS
-        constexpr float kLimiterSpan = 9597.0f;   // 32767 - knee
-
-        int32_t SoftLimit(int32_t value)
-        {
-            if (value > kLimiterKnee)
-                return kLimiterKnee + static_cast<int32_t>(
-                    kLimiterSpan * std::tanhf((value - kLimiterKnee) / kLimiterSpan));
-            if (value < -kLimiterKnee)
-                return -kLimiterKnee - static_cast<int32_t>(
-                    kLimiterSpan * std::tanhf((-value - kLimiterKnee) / kLimiterSpan));
-            return value;
-        }
     }
 
-    AudioMixer::AudioMixer(Output output, float systemGain)
+    AudioMixer::AudioMixer(Output output)
         : m_output(std::move(output))
-        , m_systemGain(systemGain > 0.0f ? systemGain : 1.0f)
     {
     }
 
@@ -155,8 +135,7 @@ namespace recrec
                         }
                         if (!m_system.empty())
                         {
-                            value += static_cast<int32_t>(
-                                m_system.front() * m_systemGain);
+                            value += m_system.front();
                             m_system.pop_front();
                         }
                         mixed[frame * kChannels + channel] =

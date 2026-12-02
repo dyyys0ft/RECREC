@@ -345,6 +345,7 @@ Fields:
   "outputHeight": 720,
   "audioSource": "default",
   "microphoneEnabled": true,
+  "autoLevel": true,
   "captureCursor": true,
   "askFileName": false,
   "systemAudio": true,
@@ -370,12 +371,18 @@ Fields:
 ```
 
 `outputHeight` can be `0` (source), `480`, `720`, or `1080`.
-`systemGainDb` boosts the recorded computer audio (0-36 dB in steps of 6).
-WASAPI loopback records the raw mix level of the default output device, which
-can be far below what is heard live (player at low session volume, loudness
-enhancements on the device). Raise this when the recording sounds much
-quieter than the live sound; a soft limiter keeps boosted peaks clean. It is
-also exposed as **Computer audio level** in the AUDIO section of the UI.
+`autoLevel` (default true) keeps the recorded computer audio at the source's
+own level. WASAPI loopback is tapped *after* the Windows output volume, so a
+recording used to be as quiet as the speakers happened to be set (and as quiet
+as the ducking Windows applies while a microphone is in use). The app reads the
+endpoint volume in dB and adds it back, so the same source records at the same
+level at 20 % or 100 % speaker volume. Set it to false to record the raw
+loopback level instead.
+
+`systemGainDb` adds extra gain on top of that (0-36 dB in steps of 6). It is
+only needed to make the recording louder than the source itself; a soft
+limiter keeps boosted peaks clean. It is also exposed as **Computer audio
+level** in the AUDIO section of the UI ("Same as live (automatic)" is 0 dB).
 `audioSource` can be `default`, `loopback`, `none`, or a WASAPI endpoint id.
 `systemAudio` mixes the default system-audio loopback with the selected
 microphone (on by default). `showHud` toggles the floating control.

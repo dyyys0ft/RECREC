@@ -1380,7 +1380,7 @@ namespace recrec
         m_systemGainBox = ComboBox();
         m_systemGainBox.HorizontalAlignment(HorizontalAlignment::Stretch);
         m_systemGainBox.Items().Append(box_value(winrt::hstring(
-            Tr(L"Normal (no boost)", L"Normal (sin realce)"))));
+            Tr(L"Same as live (auto)", L"Como en vivo (auto)"))));
         m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(L"+6 dB", L"+6 dB"))));
         m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(L"+12 dB", L"+12 dB"))));
         m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(L"+18 dB", L"+18 dB"))));
@@ -1389,8 +1389,8 @@ namespace recrec
         m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(L"+36 dB (maximum)", L"+36 dB (máximo)"))));
         m_systemGainBox.SelectedIndex(m_settings->systemGainDb / 6);
         ToolTipService::SetToolTip(m_systemGainBox, box_value(winrt::hstring(Tr(
-            L"Computer audio level: raise it if the recording sounds quieter than what you heard live.",
-            L"Nivel del audio del ordenador: súbelo si la grabación suena más baja que lo que oíste."))));
+            L"Computer audio is recorded at the source's own level, even when the speakers are quiet or Windows lowers other sounds while the microphone is on. Pick a +N dB value only to make it louder still.",
+            L"El audio del ordenador se graba al nivel de la fuente, aunque los altavoces estén bajos o Windows baje el resto de sonidos mientras el micrófono está activo. Elige un valor +N dB solo para que suene aún más alto."))));
         m_systemGainBox.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
         {
             auto index = m_systemGainBox.SelectedIndex();

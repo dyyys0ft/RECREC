@@ -186,6 +186,18 @@ namespace recrec
                     settings.codec = std::wstring(json.GetNamedString(L"codec"));
                 if (json.HasKey(L"systemGainDb"))
                     settings.systemGainDb = static_cast<int>(json.GetNamedNumber(L"systemGainDb"));
+                if (json.HasKey(L"autoLevel"))
+                    settings.autoLevel = json.GetNamedBoolean(L"autoLevel");
+                else
+                {
+                    // Settings written before automatic level matching used
+                    // the manual boost to work around the loopback capture
+                    // following the output volume. Drop that boost: keeping it
+                    // on top of the compensation would drive the recording
+                    // into the limiter.
+                    settings.autoLevel = true;
+                    settings.systemGainDb = 0;
+                }
             }
             catch (...)
             {
@@ -267,6 +279,7 @@ namespace recrec
         json.SetNamedValue(L"bitrate", JsonValue::CreateNumberValue(bitrate));
         json.SetNamedValue(L"codec", JsonValue::CreateStringValue(codec));
         json.SetNamedValue(L"systemGainDb", JsonValue::CreateNumberValue(systemGainDb));
+        json.SetNamedValue(L"autoLevel", JsonValue::CreateBooleanValue(autoLevel));
 
         WriteFile(ConfigPath(), winrt::to_string(json.Stringify()));
     }

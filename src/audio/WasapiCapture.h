@@ -30,6 +30,12 @@ namespace recrec
 
         static std::vector<AudioDeviceInfo> EnumerateMicrophones();
 
+        // How much the default render endpoint attenuates playback, in
+        // positive dB (0 = no attenuation). Loopback capture happens after
+        // this attenuation, so adding it back restores the level the app
+        // actually plays. Returns 0 when the endpoint cannot be read.
+        static float DefaultRenderAttenuationDb();
+
     private:
         enum class SessionResult
         {
