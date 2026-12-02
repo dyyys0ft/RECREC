@@ -26,6 +26,15 @@ the existing projects so nothing is overwritten.
 | Visual Studio 2022/2026 | development | Compiler and IDE |
 | Git + GitHub | project root | Version control |
 
+## Adaptive layout
+
+The main window is designed at 900 x 587 DIP and rendered through a
+Viewbox. On startup the app sizes the window from the monitor's work area
+and DPI and centers it, so the menu scales up on large or high-resolution
+screens (capped at 170 %) and only shrinks on genuinely small ones, instead
+of staying at a fixed small size. The layout puts sources and the live
+preview on the left and every setting on the right.
+
 ## Pipeline
 
 ```text

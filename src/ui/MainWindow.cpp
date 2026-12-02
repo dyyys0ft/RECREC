@@ -116,7 +116,7 @@ namespace recrec
 
             auto panel = StackPanel();
             panel.Spacing(2);
-            auto label = Label(title, 12.5, Brush(167, 139, 250));
+            auto label = Label(title, 14, Brush(167, 139, 250));
             label.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
             panel.Children().Append(label);
             section.Box.Child(panel);
@@ -534,10 +534,32 @@ namespace recrec
         auto work = display.WorkArea();
         auto workWidth = static_cast<int>(work.Width);
         auto workHeight = static_cast<int>(work.Height);
-        // The layout is designed at 480 DIP; this window size lets it render
-        // at 100 % instead of shrinking it, which made the menu look tiny.
-        auto width = std::clamp(static_cast<int>(workWidth * 0.30), 540, 900);
-        auto height = std::min(1040, std::max(560, workHeight - 8));
+
+        // Adaptive UI scale. The design is 900 x 587 DIP (two columns); the
+        // Viewbox renders it at exactly the same aspect, so the window opens
+        // at a size that makes the design fill a comfortable part of the
+        // screen. Small screens shrink it slightly, big screens grow it, and
+        // the scale is capped so 4K does not produce oversized text.
+        double raster = 1.0;
+        if (auto xamlRoot = m_window.Content().XamlRoot())
+            raster = xamlRoot.RasterizationScale();
+        if (!(raster > 0.0))
+            raster = 1.0;
+
+        double const designWidth = 932.0;   // 900 content + 16+16 root margin
+        double const designHeight = 619.0;  // 587 content + 16+16 root margin
+        double const titleBarDip = 40.0;
+        double const workDipWidth = workWidth / raster;
+        double const workDipHeight = workHeight / raster;
+        double uiScale = std::min(
+            workDipWidth * 0.97 / designWidth,
+            std::max(0.0, workDipHeight - titleBarDip) * 0.99 / designHeight);
+        uiScale = std::clamp(uiScale, 0.95, 1.7);
+
+        auto width = std::min(workWidth, static_cast<int>(std::lround(
+            designWidth * uiScale * raster)));
+        auto height = std::min(workHeight, static_cast<int>(std::lround(
+            (designHeight * uiScale + titleBarDip) * raster)));
         auto x = static_cast<int>(work.X) + (workWidth - width) / 2;
         auto y = static_cast<int>(work.Y) + (workHeight - height) / 2;
         m_window.AppWindow().MoveAndResize({ x, y, width, height });
@@ -563,7 +585,12 @@ namespace recrec
         root.Margin(Thickness{ 16, 16, 16, 16 });
         root.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
         root.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
-        root.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
+        // Two columns side by side on a desktop screen. Stacking everything in
+        // one 480 DIP column made the design ~1080 DIP tall, so it always had
+        // to be scaled down to fit the window and the text looked tiny.
+        root.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
+        root.ColumnDefinitions().Append(Col(GridLength{ 14, GridUnitType::Pixel }));
+        root.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
 
         // ---------------------------------------------------------------- header
         auto header = Grid();
@@ -670,6 +697,7 @@ namespace recrec
         headerButtons.Children().Append(infoButton);
         Grid::SetColumn(headerButtons, 2);
         header.Children().Append(headerButtons);
+        Grid::SetColumnSpan(header, 3);
         root.Children().Append(header);
 
         // --------------------------------------------------------------- sources
@@ -679,7 +707,7 @@ namespace recrec
         left.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
         left.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
 
-        auto title = Label(Tr(L"SOURCES", L"FUENTES"), 11.5, Brush(169, 156, 194));
+        auto title = Label(Tr(L"SOURCES", L"FUENTES"), 13, Brush(169, 156, 194));
         title.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
         left.Children().Append(title);
 
@@ -781,16 +809,22 @@ namespace recrec
         left.Children().Append(sourceButtons);
 
         auto sourcesCard = Card(left);
-        Grid::SetRow(sourcesCard, 1);
-        root.Children().Append(sourcesCard);
 
-        // --------------------------------------------------------------- content
-        auto right = Grid();
-        right.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
-        right.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
-        right.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
-        Grid::SetRow(right, 2);
-        root.Children().Append(right);
+        // ------------------------------------------------------- layout columns
+        // Left: what is being recorded (sources, live preview, start button).
+        // Right: every setting and action.
+        auto leftColumn = StackPanel();
+        leftColumn.Spacing(12);
+        leftColumn.Children().Append(sourcesCard);
+        Grid::SetColumn(leftColumn, 0);
+        Grid::SetRow(leftColumn, 1);
+        root.Children().Append(leftColumn);
+
+        auto rightColumn = StackPanel();
+        rightColumn.Spacing(12);
+        Grid::SetColumn(rightColumn, 2);
+        Grid::SetRow(rightColumn, 1);
+        root.Children().Append(rightColumn);
 
         auto previewGrid = Grid();
         m_previewPanel = SwapChainPanel();
@@ -834,7 +868,7 @@ namespace recrec
         m_busyIcon = Label(L"\u23F3", 26, Brush(139, 92, 246));
         m_busyIcon.HorizontalAlignment(HorizontalAlignment::Center);
         busyStack.Children().Append(m_busyIcon);
-        m_busyText = Label(L"", 12, Brush(241, 236, 250));
+        m_busyText = Label(L"", 12.5, Brush(241, 236, 250));
         m_busyText.HorizontalAlignment(HorizontalAlignment::Center);
         busyStack.Children().Append(m_busyText);
         m_busyOverlay.Children().Append(busyStack);
@@ -844,7 +878,7 @@ namespace recrec
         m_previewCard.Height(260);
         // 5 px on each side: total width = preview width + 10 px.
         m_previewCard.Padding(Thickness{ 5, 10, 5, 10 });
-        right.Children().Append(m_previewCard);
+        leftColumn.Children().Append(m_previewCard);
 
         // ------------------------------------------------------- inline settings
         auto settingsPanel = StackPanel();
@@ -874,7 +908,7 @@ namespace recrec
         auto languageStack = StackPanel();
         languageStack.Spacing(3);
         languageStack.Children().Append(Label(
-            Tr(L"Language", L"Idioma"), 10.5, Brush(169, 156, 194)));
+            Tr(L"Language", L"Idioma"), 12, Brush(169, 156, 194)));
         m_languageBox = ComboBox();
         m_languageBox.HorizontalAlignment(HorizontalAlignment::Stretch);
         m_languageBox.Items().Append(box_value(L"English"));
@@ -905,7 +939,7 @@ namespace recrec
         auto resolutionStack = StackPanel();
         resolutionStack.Spacing(3);
         resolutionStack.Children().Append(Label(
-            Tr(L"Resolution", L"Resolución"), 10.5, Brush(169, 156, 194)));
+            Tr(L"Resolution", L"Resolución"), 12, Brush(169, 156, 194)));
         m_resolutionBox = ComboBox();
         m_resolutionBox.HorizontalAlignment(HorizontalAlignment::Stretch);
         m_resolutionBox.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
@@ -927,7 +961,7 @@ namespace recrec
         auto fpsStack = StackPanel();
         fpsStack.Spacing(3);
         Grid::SetColumn(fpsStack, 2);
-        fpsStack.Children().Append(Label(Tr(L"FPS", L"FPS"), 10.5, Brush(169, 156, 194)));
+        fpsStack.Children().Append(Label(Tr(L"FPS", L"FPS"), 12, Brush(169, 156, 194)));
         m_fpsBox = ComboBox();
         m_fpsBox.HorizontalAlignment(HorizontalAlignment::Stretch);
         int const fpsValues[] = { 5, 10, 15, 30, 60 };
@@ -971,7 +1005,7 @@ namespace recrec
         qualityStack.Spacing(3);
         Grid::SetColumn(qualityStack, 0);
         qualityStack.Children().Append(Label(
-            Tr(L"Quality", L"Calidad"), 10.5, Brush(169, 156, 194)));
+            Tr(L"Quality", L"Calidad"), 12, Brush(169, 156, 194)));
         m_qualityBox = ComboBox();
         m_qualityBox.HorizontalAlignment(HorizontalAlignment::Stretch);
         m_qualityBox.Items().Append(box_value(L"Ligera - 1,5 Mbps"));
@@ -1012,7 +1046,7 @@ namespace recrec
         codecStack.Spacing(3);
         Grid::SetColumn(codecStack, 2);
         codecStack.Children().Append(Label(
-            Tr(L"Format", L"Formato"), 10.5, Brush(169, 156, 194)));
+            Tr(L"Format", L"Formato"), 12, Brush(169, 156, 194)));
         m_codecBox = ComboBox();
         m_codecBox.HorizontalAlignment(HorizontalAlignment::Stretch);
         m_codecBox.Items().Append(box_value(winrt::hstring(
@@ -1037,7 +1071,7 @@ namespace recrec
         videoSection.Content.Children().Append(qualityRow);
 
         m_sizeHint = TextBlock();
-        m_sizeHint.FontSize(10.5);
+        m_sizeHint.FontSize(12);
         m_sizeHint.Opacity(0.8);
         m_sizeHint.Margin(Thickness{ 0, 2, 0, 0 });
         videoSection.Content.Children().Append(m_sizeHint);
@@ -1054,12 +1088,12 @@ namespace recrec
         auto countdownStack = StackPanel();
         countdownStack.Spacing(3);
         countdownStack.Children().Append(Label(
-            Tr(L"Countdown", L"Cuenta atrás"), 10.5, Brush(169, 156, 194)));
+            Tr(L"Countdown", L"Cuenta atrás"), 12, Brush(169, 156, 194)));
         auto countdownLine = StackPanel();
         countdownLine.Orientation(Orientation::Horizontal);
         countdownLine.Spacing(6);
         m_countdownBox = ComboBox();
-        m_countdownBox.Width(110);
+        m_countdownBox.Width(150);
         m_countdownBox.Items().Append(box_value(winrt::hstring(
             Tr(L"No countdown", L"Sin cuenta"))));
         m_countdownBox.Items().Append(box_value(L"3 s"));
@@ -1139,7 +1173,7 @@ namespace recrec
         hudStack.Spacing(3);
         Grid::SetColumn(hudStack, 2);
         hudStack.Children().Append(Label(
-            Tr(L"Floating control", L"Control flotante"), 10.5, Brush(169, 156, 194)));
+            Tr(L"Floating control", L"Control flotante"), 12, Brush(169, 156, 194)));
         m_showHudBox = CheckBox();
         m_showHudBox.Content(box_value(winrt::hstring(
             Tr(L"Show HUD", L"Mostrar HUD"))));
@@ -1209,14 +1243,12 @@ namespace recrec
         settingsPanel.Children().Append(recordingSection.Box);
 
         auto settingsCard = Card(settingsPanel);
-        Grid::SetRow(settingsCard, 1);
-        right.Children().Append(settingsCard);
+        rightColumn.Children().Append(settingsCard);
 
         auto bottom = StackPanel();
         bottom.Spacing(4);
         bottom.Margin(Thickness{ 0, 8, 0, 0 });
-        Grid::SetRow(bottom, 2);
-        right.Children().Append(bottom);
+        rightColumn.Children().Append(bottom);
 
         auto transcribeRow = StackPanel();
         transcribeRow.Orientation(Orientation::Horizontal);
@@ -1268,7 +1300,7 @@ namespace recrec
         }
 
         m_transcribeHint = TextBlock();
-        m_transcribeHint.FontSize(11);
+        m_transcribeHint.FontSize(11.5);
         m_transcribeHint.TextWrapping(TextWrapping::Wrap);
         m_transcribeHint.Margin(Thickness{ 0, 4, 0, 0 });
         m_transcribeHint.Text(winrt::hstring(Tr(
@@ -1277,7 +1309,8 @@ namespace recrec
         m_transcribeHint.Visibility(m_transcriptionReady ? Visibility::Collapsed : Visibility::Visible);
         transcribeSection.Content.Children().Append(m_transcribeHint);
 
-        bottom.Children().Append(transcribeSection.Box);
+        // Transcription is a follow-up action, so it lives under the preview
+        // in the left column (appended below, after the start button).
 
         auto micRow = Grid();
         micRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
@@ -1353,7 +1386,7 @@ namespace recrec
         outputRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
         outputRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Auto }));
         outputRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Auto }));
-        m_outputText = Label(L"", 11.5, Brush(241, 236, 250));
+        m_outputText = Label(L"", 12.5, Brush(241, 236, 250));
         m_outputText.TextTrimming(TextTrimming::CharacterEllipsis);
         m_outputText.VerticalAlignment(VerticalAlignment::Center);
         outputRow.Children().Append(m_outputText);
@@ -1384,6 +1417,13 @@ namespace recrec
         outputSection.Content.Children().Append(outputRow);
         bottom.Children().Append(outputSection.Box);
 
+        // Start/stop lives right under the preview so the main action is next
+        // to the image of what will be recorded.
+        auto startStack = StackPanel();
+        startStack.Spacing(4);
+        startStack.Margin(Thickness{ 0, 4, 0, 0 });
+        leftColumn.Children().Append(startStack);
+
         m_startButton = Button();
         m_startButton.Content(box_value(winrt::hstring(Tr(L"Start recording", L"Iniciar grabaci\u00f3n"))));
         m_startButton.Height(48);
@@ -1393,25 +1433,32 @@ namespace recrec
         m_startButton.Background(Brush(139, 92, 246));
         m_startButton.Foreground(Brush(18, 10, 34));
         m_startButton.Click([this](auto const&, RoutedEventArgs const&) { ToggleRecording(); });
-        bottom.Children().Append(m_startButton);
+        startStack.Children().Append(m_startButton);
 
-        m_statusText = Label(Tr(L"Ready", L"Listo"), 11.5, Brush(169, 156, 194));
-        bottom.Children().Append(m_statusText);
+        m_statusText = Label(Tr(L"Ready", L"Listo"), 12.5, Brush(169, 156, 194));
+        startStack.Children().Append(m_statusText);
+        leftColumn.Children().Append(transcribeSection.Box);
 
-        // The window can be shorter than the content on small screens, so the
-        // whole layout scrolls instead of hiding the start button off-screen.
-
-        // Fixed design width + Viewbox: the menu renders at 100 % whenever the
-        // window is large enough and scales down only when it is not. The
-        // height comes from the content, so no empty band is left at the end.
-        root.Width(480);
+        // Fixed design size + Viewbox: the whole menu is laid out once at
+        // 900 x 587 DIP and then scaled uniformly to the window, so text,
+        // controls and spacing always keep their proportions. The window is
+        // opened at the size computed in Show(), which lets the design render
+        // above 100 % on roomy screens.
+        root.Width(900);
         auto viewbox = Viewbox();
         viewbox.Stretch(Stretch::Uniform);
-        viewbox.StretchDirection(StretchDirection::DownOnly);
+        viewbox.StretchDirection(StretchDirection::Both);
         viewbox.HorizontalAlignment(HorizontalAlignment::Center);
         viewbox.VerticalAlignment(VerticalAlignment::Center);
         viewbox.Child(root);
-        m_window.Content(viewbox);
+
+        // The Viewbox keeps the design aspect and leaves dark bands when the
+        // window aspect differs; frame it so those bands match the theme.
+        auto frame = Grid();
+        frame.Background(Brush(15, 11, 24));
+        frame.Children().Append(viewbox);
+        m_window.Content(frame);
+
         UpdateOutputLabel();
         SyncSettingsControls();
         RefreshResolutionOptions();
@@ -2112,7 +2159,7 @@ namespace recrec
         resolution.SelectedIndex(0);
         panel.Children().Append(resolution);
 
-        auto fpsLabel = Label(Tr(L"Frame rate", L"Fotogramas por segundo"), 11, Brush(169, 156, 194));
+        auto fpsLabel = Label(Tr(L"Frame rate", L"Fotogramas por segundo"), 12, Brush(169, 156, 194));
         panel.Children().Append(fpsLabel);
 
         auto fpsCombo = ComboBox();
@@ -2134,7 +2181,7 @@ namespace recrec
         fpsCombo.SelectedIndex(fpsSelected);
         panel.Children().Append(fpsCombo);
 
-        auto languageLabel = Label(Tr(L"Language", L"Idioma"), 11, Brush(169, 156, 194));
+        auto languageLabel = Label(Tr(L"Language", L"Idioma"), 12, Brush(169, 156, 194));
         panel.Children().Append(languageLabel);
 
         auto languageCombo = ComboBox();
@@ -2144,14 +2191,14 @@ namespace recrec
         languageCombo.SelectedIndex(m_settings->language == L"es" ? 1 : 0);
         panel.Children().Append(languageCombo);
 
-        auto folderLabel = Label(Tr(L"Save folder", L"Carpeta de guardado"), 11, Brush(169, 156, 194));
+        auto folderLabel = Label(Tr(L"Save folder", L"Carpeta de guardado"), 12, Brush(169, 156, 194));
         panel.Children().Append(folderLabel);
 
         auto folderRow = Grid();
         folderRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
         folderRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Auto }));
 
-        auto folderText = Label(*pendingDir, 10.5, Brush(241, 236, 250));
+        auto folderText = Label(*pendingDir, 12, Brush(241, 236, 250));
         folderText.TextTrimming(TextTrimming::CharacterEllipsis);
         folderText.VerticalAlignment(VerticalAlignment::Center);
         folderRow.Children().Append(folderText);
@@ -3012,7 +3059,7 @@ namespace recrec
 
         if (!manifest.notes.empty())
         {
-            auto notes = Label(manifest.notes, 10.5, Brush(169, 156, 194));
+            auto notes = Label(manifest.notes, 12, Brush(169, 156, 194));
             notes.TextWrapping(TextWrapping::Wrap);
             panel.Children().Append(notes);
         }
