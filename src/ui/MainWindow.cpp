@@ -1440,6 +1440,26 @@ namespace recrec
         outputRow.Children().Append(open);
         auto outputSection = MakeSection(Tr(L"SAVE", L"GUARDAR"));
         outputSection.Content.Children().Append(outputRow);
+
+        m_checkUpdatesBox = CheckBox();
+        m_checkUpdatesBox.Content(box_value(winrt::hstring(
+            Tr(L"Check for updates automatically", L"Buscar actualizaciones automaticamente"))));
+        m_checkUpdatesBox.IsChecked(m_settings->checkForUpdates);
+        ToolTipService::SetToolTip(m_checkUpdatesBox, box_value(winrt::hstring(Tr(
+            L"At startup and every 24 hours. The update dialog never installs anything without asking.",
+            L"Al iniciar y cada 24 horas. El dialogo de actualizacion nunca instala nada sin preguntar."))));
+        m_checkUpdatesBox.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            auto checked = m_checkUpdatesBox.IsChecked();
+            m_settings->checkForUpdates = checked ? checked.Value() : false;
+            m_settings->Save();
+            if (m_settings->checkForUpdates)
+            {
+                m_firstUpdateCheck = true;
+                CheckForUpdates(false);
+            }
+        });
+        outputSection.Content.Children().Append(m_checkUpdatesBox);
         bottom.Children().Append(outputSection.Box);
 
         // Start/stop lives right under the preview so the main action is next
@@ -1654,6 +1674,8 @@ namespace recrec
         if (m_profileBox)
             m_profileBox.SelectedIndex(DeriveProfile());
         m_askNameBox.IsChecked(m_settings->askFileName);
+        if (m_checkUpdatesBox)
+            m_checkUpdatesBox.IsChecked(m_settings->checkForUpdates);
         if (m_microphoneBox)
             m_microphoneBox.IsChecked(m_settings->microphoneEnabled);
         if (m_micBox)

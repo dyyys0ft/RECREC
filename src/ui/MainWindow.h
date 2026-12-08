@@ -127,6 +127,7 @@ namespace recrec
         winrt::Microsoft::UI::Xaml::Controls::CheckBox m_webcamBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::CheckBox m_recordHudBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::CheckBox m_askNameBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::CheckBox m_checkUpdatesBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::CheckBox m_systemAudioBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_outputText{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_statusText{ nullptr };
