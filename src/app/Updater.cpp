@@ -20,11 +20,11 @@ namespace recrec
 {
     namespace
     {
-        // Change this once to your release host. With GitHub Releases the
-        // manifest must be uploaded as an asset of the "latest" release:
-        //   https://github.com/<owner>/<repo>/releases/latest/download/latest.json
+        // GitHub Releases hosts both the installer and this manifest. The
+        // manifest is uploaded last, as an asset of the newest release:
+        //   https://github.com/dyyys0ft/RECREC/releases/latest/download/latest.json
         constexpr wchar_t kDefaultManifestUrl[] =
-            L"https://github.com/OWNER/recrec/releases/latest/download/latest.json";
+            L"https://github.com/dyyys0ft/RECREC/releases/latest/download/latest.json";
 
         std::wstring EnvValue(wchar_t const* name)
         {

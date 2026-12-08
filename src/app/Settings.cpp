@@ -198,6 +198,14 @@ namespace recrec
                     settings.autoLevel = true;
                     settings.systemGainDb = 0;
                 }
+                if (json.HasKey(L"checkForUpdates"))
+                    settings.checkForUpdates = json.GetNamedBoolean(L"checkForUpdates");
+                if (json.HasKey(L"skippedUpdateVersion"))
+                    settings.skippedUpdateVersion =
+                        json.GetNamedString(L"skippedUpdateVersion").c_str();
+                if (json.HasKey(L"lastUpdateCheck"))
+                    settings.lastUpdateCheck =
+                        static_cast<long long>(json.GetNamedNumber(L"lastUpdateCheck"));
             }
             catch (...)
             {
@@ -221,6 +229,8 @@ namespace recrec
             settings.systemGainDb = 0;
         if (settings.systemGainDb > 36)
             settings.systemGainDb = 36;
+        if (settings.lastUpdateCheck < 0)
+            settings.lastUpdateCheck = 0;
 
         if (!EnsureWritable(settings.outputDir))
         {
@@ -280,6 +290,11 @@ namespace recrec
         json.SetNamedValue(L"codec", JsonValue::CreateStringValue(codec));
         json.SetNamedValue(L"systemGainDb", JsonValue::CreateNumberValue(systemGainDb));
         json.SetNamedValue(L"autoLevel", JsonValue::CreateBooleanValue(autoLevel));
+        json.SetNamedValue(L"checkForUpdates", JsonValue::CreateBooleanValue(checkForUpdates));
+        json.SetNamedValue(L"skippedUpdateVersion",
+            JsonValue::CreateStringValue(winrt::hstring(skippedUpdateVersion)));
+        json.SetNamedValue(L"lastUpdateCheck",
+            JsonValue::CreateNumberValue(static_cast<double>(lastUpdateCheck)));
 
         WriteFile(ConfigPath(), winrt::to_string(json.Stringify()));
     }

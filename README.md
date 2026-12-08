@@ -178,6 +178,7 @@ src/
 tools/
   audiocheck/ standalone audio diagnostic (recrec-audiocheck.exe)
   release.ps1 version bump + build + installer + update manifest
+  publish.ps1 upload the installer and manifest to GitHub Releases
 tests/        end to end, audio, A/V, performance and stress suites
 ```
 
@@ -259,6 +260,30 @@ the Windows App Runtime 1.7.
 `payload` folder next to it (`dist\recrec_<ver>.zip`). An unsigned 120 MB setup
 takes ~20 s to start the first time because Windows Defender scans the whole
 file; the split version starts in ~2 s. See `docs/installer.md`.
+
+## Updates
+
+recrec checks
+`https://github.com/dyyys0ft/RECREC/releases/latest/download/latest.json` five
+seconds after startup, then once every 24 hours while it runs. The automatic
+check can be turned off in **Settings**. When the manifest has a newer version,
+the app shows a dialog with the release notes and three choices: update now,
+skip that version, or later. The installer is downloaded with a progress
+overlay, verified against the SHA-256 in the manifest and started silently.
+"Skip this version" is remembered, so the same release is not offered again
+until a newer one exists.
+
+Publish a new version with:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\release.ps1 -Version 1.0.15 -Notes "...release notes..."
+```
+
+`release.ps1` bumps the version, builds the app and installer, writes
+`dist\latest.json` and calls `tools\publish.ps1`, which uploads the installer
+first and the manifest last so the updater never points at a missing file. It
+uses `GH_TOKEN`/`GITHUB_TOKEN`, or the token stored by Git Credential Manager
+(sign in once with `gh auth login`).
 
 ## Local transcription (optional)
 

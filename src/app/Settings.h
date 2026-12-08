@@ -47,6 +47,12 @@ namespace recrec
         // behaviour (used as a fallback if a driver already captures at
         // unity).
         bool autoLevel = true;
+        // Check for updates automatically at startup and every 24 hours.
+        bool checkForUpdates = true;
+        // Newest version the user chose to skip from the update dialog.
+        std::wstring skippedUpdateVersion;
+        // Unix time (seconds) of the last successful update check.
+        long long lastUpdateCheck = 0;
 
         static Settings Load();
         void Save() const;

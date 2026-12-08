@@ -16,7 +16,7 @@
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Version,
-    [string]$Repo = "",
+    [string]$Repo = "dyyys0ft/RECREC",
     [string]$BaseUrl = "",
     [string]$Notes = "",
     [switch]$SkipBuild,
@@ -134,23 +134,13 @@ Write-Host "url:       $url"
 
 # 7) GitHub release ---------------------------------------------------------
 if ($Repo -and -not $NoUpload) {
-    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
-        Write-Host "gh not found; upload these files manually:" -ForegroundColor Yellow
-        Write-Host "  $setupPath"
-        Write-Host "  $manifestPath"
-        return
-    }
-    $tag = "v$Version"
-    Write-Host "==> publishing GitHub release $tag" -ForegroundColor Cyan
-    $notesText = if ($Notes) { $Notes } else { "recrec $Version" }
-    & gh release create $tag $setupPath --title "recrec $Version" --notes $notesText
-    if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
-    # Upload the manifest last: it must only point to an asset that exists.
-    & gh release upload $tag $manifestPath --clobber
-    if ($LASTEXITCODE -ne 0) { throw 'gh release upload (manifest) failed' }
-    Write-Host "release published: https://github.com/$Repo/releases/tag/$tag" -ForegroundColor Green
+    $publish = Join-Path $PSScriptRoot 'publish.ps1'
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $publish `
+        -Version $Version -Repo $Repo -Notes $Notes
+    if ($LASTEXITCODE -ne 0) { throw 'publish.ps1 failed' }
 } else {
     Write-Host ""
-    Write-Host "Next: upload '$setupPath' and '$manifestPath' to your release host." -ForegroundColor Yellow
+    Write-Host "Next: publish '$setupPath' and '$manifestPath' with:" -ForegroundColor Yellow
+    Write-Host "  powershell -ExecutionPolicy Bypass -File tools\publish.ps1 -Version $Version" -ForegroundColor Yellow
     Write-Host "The app downloads: <manifest url> and then the installer URL inside it." -ForegroundColor Yellow
 }

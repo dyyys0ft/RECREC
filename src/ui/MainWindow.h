@@ -71,8 +71,10 @@ namespace recrec
         void PromptTranscribeRecording(std::wstring const& path);
         winrt::fire_and_forget ShowSettings();
         winrt::fire_and_forget ShowInfo();
-        void CheckForUpdates();
-        winrt::fire_and_forget ShowUpdateAvailable(UpdateManifest manifest);
+        void CheckForUpdates(bool manual = true);
+        void ScheduleUpdateChecks();
+        winrt::fire_and_forget ShowUpdateAvailable(
+            UpdateManifest manifest, bool automatic);
         void StartUpdateDownload(UpdateManifest manifest);
         void SetStatus(std::wstring const& text, bool recording = false);
         void OnRecordingTick();
@@ -97,6 +99,7 @@ namespace recrec
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_busyText{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_busyIcon{ nullptr };
         winrt::Microsoft::UI::Xaml::DispatcherTimer m_busyTimer{ nullptr };
+        winrt::Microsoft::UI::Xaml::DispatcherTimer m_updateTimer{ nullptr };
         std::wstring m_busyBase;
         int m_busyPhase = 0;
         winrt::Microsoft::UI::Xaml::Controls::Grid m_busyOverlay{ nullptr };
@@ -156,5 +159,7 @@ namespace recrec
         std::wstring m_savePath;
         std::atomic<int64_t> m_lastRecordingPreview{ 0 };
         std::atomic<bool> m_updateBusy{ false };
+        bool m_updateDialogOpen = false;
+        bool m_firstUpdateCheck = true;
     };
 }

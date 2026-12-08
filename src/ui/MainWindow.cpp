@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <ctime>
 #include <cmath>
 #include <filesystem>
 #include <iterator>
@@ -452,6 +453,8 @@ namespace recrec
         m_countdownTimer = DispatcherTimer();
         m_countdownTimer.Interval(std::chrono::milliseconds(1000));
         m_countdownTimer.Tick([this](auto const&, auto const&) { OnCountdownTick(); });
+
+        ScheduleUpdateChecks();
 
         m_window.Closed([this](auto const&, auto const&)
         {
@@ -2245,6 +2248,12 @@ namespace recrec
         ask.IsChecked(m_settings->askFileName);
         panel.Children().Append(ask);
 
+        auto updates = CheckBox();
+        updates.Content(box_value(winrt::hstring(
+            Tr(L"Check for updates automatically", L"Buscar actualizaciones automaticamente"))));
+        updates.IsChecked(m_settings->checkForUpdates);
+        panel.Children().Append(updates);
+
         auto systemAudio = CheckBox();
         systemAudio.Content(box_value(winrt::hstring(
             Tr(L"Record computer audio (system audio)", L"Grabar audio del ordenador"))));
@@ -2284,6 +2293,8 @@ namespace recrec
         m_settings->askFileName = checked ? checked.Value() : false;
         auto systemChecked = systemAudio.IsChecked();
         m_settings->systemAudio = systemChecked ? systemChecked.Value() : false;
+        auto updatesChecked = updates.IsChecked();
+        m_settings->checkForUpdates = updatesChecked ? updatesChecked.Value() : false;
         m_settings->Save();
         UpdateOutputLabel();
         if (m_settings->language != oldLanguage)
@@ -3017,17 +3028,45 @@ namespace recrec
         m_busyOverlay.Visibility(Visibility::Collapsed);
     }
 
-    void MainWindow::CheckForUpdates()
+    void MainWindow::ScheduleUpdateChecks()
+    {
+        m_updateTimer = DispatcherTimer();
+        // Let the window show and settle before touching the network.
+        m_updateTimer.Interval(std::chrono::seconds(5));
+        m_updateTimer.Tick([this](auto const&, auto const&)
+        {
+            m_updateTimer.Stop();
+
+            if (m_settings->checkForUpdates)
+            {
+                auto now = static_cast<long long>(std::time(nullptr));
+                auto due = m_firstUpdateCheck ||
+                    now - m_settings->lastUpdateCheck >= 24 * 60 * 60;
+                m_firstUpdateCheck = false;
+                if (due)
+                    CheckForUpdates(false);
+            }
+
+            // Re-check every hour against the stored date, so a laptop that
+            // sleeps for days still looks for updates when it wakes up.
+            m_updateTimer.Interval(std::chrono::minutes(60));
+            m_updateTimer.Start();
+        });
+        m_updateTimer.Start();
+    }
+
+    void MainWindow::CheckForUpdates(bool manual)
     {
         if (m_updateBusy.exchange(true))
             return;
 
-        SetStatus(Tr(L"Checking for updates...", L"Buscando actualizaciones..."));
+        if (manual)
+            SetStatus(Tr(L"Checking for updates...", L"Buscando actualizaciones..."));
         Log(L"Update: checking " + Updater::ManifestUrl());
 
         auto manifestUrl = Updater::ManifestUrl();
         auto window = m_window;
-        std::thread([this, manifestUrl, window]
+        std::thread([this, manifestUrl, window, manual]
         {
             UpdateManifest manifest;
             std::wstring error;
@@ -3035,60 +3074,121 @@ namespace recrec
             auto current = Updater::CurrentVersion();
             auto newer = fetched && Updater::IsNewer(manifest.version, current);
 
-            window.DispatcherQueue().TryEnqueue([this, fetched, newer, manifest, error, current]
+            window.DispatcherQueue().TryEnqueue([this, fetched, newer, manifest, error, current, manual]
             {
                 m_updateBusy = false;
                 if (!fetched)
                 {
                     Log(L"Update: check failed: " + error);
-                    SetStatus(Tr(L"Could not check for updates", L"No se pudo buscar actualizaciones"));
+                    if (manual)
+                        SetStatus(Tr(L"Could not check for updates", L"No se pudo buscar actualizaciones"));
                     return;
                 }
+
+                m_settings->lastUpdateCheck =
+                    static_cast<long long>(std::time(nullptr));
+                m_settings->Save();
+
                 if (!newer)
                 {
                     Log(L"Update: up to date (" + current + L")");
-                    SetStatus(Tr(L"recrec is up to date", L"recrec esta actualizado") +
-                        L" (" + current + L")");
+                    if (manual)
+                        SetStatus(Tr(L"recrec is up to date", L"recrec esta actualizado") +
+                            L" (" + current + L")");
                     return;
                 }
+                if (m_settings->skippedUpdateVersion == manifest.version)
+                {
+                    Log(L"Update: " + manifest.version + L" skipped by the user");
+                    if (manual)
+                        SetStatus(Tr(L"Skipped version ", L"Version saltada ") +
+                            manifest.version);
+                    return;
+                }
+                if (!manual && m_recording)
+                {
+                    Log(L"Update: " + manifest.version +
+                        L" available; waiting because a recording is in progress");
+                    return;
+                }
+
                 Log(L"Update: " + manifest.version + L" available");
-                ShowUpdateAvailable(manifest);
+                ShowUpdateAvailable(manifest, !manual);
             });
         }).detach();
     }
 
-    winrt::fire_and_forget MainWindow::ShowUpdateAvailable(UpdateManifest manifest)
+    winrt::fire_and_forget MainWindow::ShowUpdateAvailable(
+        UpdateManifest manifest, bool automatic)
     {
-        auto dialog = ContentDialog();
-        dialog.XamlRoot(m_window.Content().XamlRoot());
-        dialog.Title(box_value(winrt::hstring(
-            Tr(L"Update available", L"Actualizacion disponible"))));
-        dialog.PrimaryButtonText(winrt::hstring(Tr(L"Update now", L"Actualizar ahora")));
-        dialog.CloseButtonText(winrt::hstring(Tr(L"Later", L"Mas tarde")));
-        dialog.DefaultButton(ContentDialogButton::Primary);
+        if (m_updateDialogOpen)
+            co_return;
+        m_updateDialogOpen = true;
 
-        auto panel = StackPanel();
-        panel.Spacing(8);
-        panel.Width(420);
-        auto summary = Label(
-            Tr(L"recrec ", L"recrec ") + manifest.version +
-                Tr(L" is available. You have ", L" esta disponible. Tienes ") +
-                Updater::CurrentVersion() + L".",
-            12, Brush(241, 236, 250));
-        summary.TextWrapping(TextWrapping::Wrap);
-        panel.Children().Append(summary);
-
-        if (!manifest.notes.empty())
+        try
         {
-            auto notes = Label(manifest.notes, 12, Brush(169, 156, 194));
-            notes.TextWrapping(TextWrapping::Wrap);
-            panel.Children().Append(notes);
-        }
-        dialog.Content(panel);
+            auto dialog = ContentDialog();
+            dialog.XamlRoot(m_window.Content().XamlRoot());
+            dialog.Title(box_value(winrt::hstring(
+                Tr(L"Update available", L"Actualizacion disponible"))));
+            dialog.PrimaryButtonText(winrt::hstring(Tr(L"Update now", L"Actualizar ahora")));
+            dialog.SecondaryButtonText(winrt::hstring(
+                Tr(L"Skip this version", L"Saltar esta version")));
+            dialog.CloseButtonText(winrt::hstring(Tr(L"Later", L"Mas tarde")));
+            dialog.DefaultButton(ContentDialogButton::Primary);
 
-        auto result = co_await dialog.ShowAsync();
-        if (result == ContentDialogResult::Primary)
-            StartUpdateDownload(manifest);
+            auto panel = StackPanel();
+            panel.Spacing(8);
+            panel.Width(420);
+            auto summary = Label(
+                Tr(L"recrec ", L"recrec ") + manifest.version +
+                    Tr(L" is available. You have ", L" esta disponible. Tienes ") +
+                    Updater::CurrentVersion() + L".",
+                12, Brush(241, 236, 250));
+            summary.TextWrapping(TextWrapping::Wrap);
+            panel.Children().Append(summary);
+
+            if (automatic)
+            {
+                auto hint = Label(
+                    Tr(L"recrec checks for updates at startup and every 24 hours.",
+                       L"recrec busca actualizaciones al iniciar y cada 24 horas."),
+                    11, Brush(169, 156, 194));
+                hint.TextWrapping(TextWrapping::Wrap);
+                panel.Children().Append(hint);
+            }
+
+            if (!manifest.notes.empty())
+            {
+                auto notes = Label(manifest.notes, 12, Brush(169, 156, 194));
+                notes.TextWrapping(TextWrapping::Wrap);
+                panel.Children().Append(notes);
+            }
+            dialog.Content(panel);
+
+            auto result = co_await dialog.ShowAsync();
+            if (result == ContentDialogResult::Primary)
+            {
+                StartUpdateDownload(manifest);
+            }
+            else if (result == ContentDialogResult::Secondary)
+            {
+                m_settings->skippedUpdateVersion = manifest.version;
+                m_settings->Save();
+                Log(L"Update: " + manifest.version + L" skipped until a newer release");
+                SetStatus(Tr(L"Version skipped: ", L"Version saltada: ") + manifest.version);
+            }
+        }
+        catch (winrt::hresult_error const& ex)
+        {
+            Log(L"Update: cannot show the dialog: " +
+                std::wstring(ex.message().c_str()));
+        }
+        catch (...)
+        {
+            Log(L"Update: cannot show the dialog");
+        }
+        m_updateDialogOpen = false;
     }
 
     void MainWindow::StartUpdateDownload(UpdateManifest manifest)
