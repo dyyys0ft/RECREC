@@ -74,6 +74,35 @@ namespace recrec
                     if (next == L'n') result.push_back(L'\n');
                     else if (next == L't') result.push_back(L'\t');
                     else if (next == L'r') result.push_back(L'\r');
+                    else if (next == L'b') result.push_back(L'\b');
+                    else if (next == L'f') result.push_back(L'\f');
+                    else if (next == L'u' && i + 4 < json.size())
+                    {
+                        // PowerShell's ConvertTo-Json escapes apostrophes and
+                        // other characters as \uXXXX; decode them instead of
+                        // showing the literal escape in the release notes.
+                        unsigned value = 0;
+                        bool valid = true;
+                        for (int digitIndex = 0; digitIndex < 4; ++digitIndex)
+                        {
+                            auto digit = json[++i];
+                            if (digit >= L'0' && digit <= L'9')
+                                value = value * 16 + (digit - L'0');
+                            else if (digit >= L'a' && digit <= L'f')
+                                value = value * 16 + (digit - L'a' + 10);
+                            else if (digit >= L'A' && digit <= L'F')
+                                value = value * 16 + (digit - L'A' + 10);
+                            else
+                            {
+                                valid = false;
+                                break;
+                            }
+                        }
+                        // wchar_t is UTF-16 on Windows, so surrogate pairs can
+                        // be appended one code unit at a time.
+                        result.push_back(valid
+                            ? static_cast<wchar_t>(value) : L'?');
+                    }
                     else result.push_back(next);
                 }
                 else if (c == L'"')
