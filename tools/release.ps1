@@ -124,7 +124,11 @@ $manifest = [ordered]@{
     sha256  = $hash
     notes   = $Notes
 }
-$manifest | ConvertTo-Json -Depth 3 | Set-Content $manifestPath -Encoding UTF8
+# Write without a BOM: the updater and third-party JSON readers both
+# accept a BOM, but strict parsers do not.
+$manifestJson = $manifest | ConvertTo-Json -Depth 3
+[System.IO.File]::WriteAllText($manifestPath, $manifestJson,
+    (New-Object System.Text.UTF8Encoding($false)))
 
 Write-Host ""
 Write-Host "installer: $setupPath ($([Math]::Round($file.Length / 1MB, 1)) MB)" -ForegroundColor Green

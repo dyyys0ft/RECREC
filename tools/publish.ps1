@@ -96,8 +96,11 @@ Set-Content -Path $tempNotes -Value $notesText -Encoding UTF8
 Write-Host "==> publishing $tag to $Repo" -ForegroundColor Cyan
 Write-Host "    installer: $setupPath ($([Math]::Round((Get-Item $setupPath).Length / 1MB, 1)) MB)"
 
-& $gh release view $tag --repo $Repo 2>$null | Out-Null
+$previousPreference = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+& $gh release view $tag --repo $Repo 2>&1 | Out-Null
 $exists = $LASTEXITCODE -eq 0
+$ErrorActionPreference = $previousPreference
 
 if ($exists) {
     Write-Host "    release exists; updating notes and assets"
