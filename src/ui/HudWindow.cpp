@@ -259,12 +259,12 @@ namespace recrec
 
         // Panel: purple border + dark body.
         FillRoundRect(pixels, m_width, m_height, 0, 0, m_width, m_height, 10,
-            Color(139, 92, 246));
+            Color(61, 220, 90));
         FillRoundRect(pixels, m_width, m_height, 3, 3, m_width - 3, m_height - 3, 8,
-            Color(24, 17, 38));
+            Color(27, 27, 30));
 
         auto pulse = 0.35f + 0.65f * (0.5f + 0.5f * std::sin(m_phase));
-        auto dotColor = paused ? Color(169, 156, 194) : Color(248, 113, 113);
+        auto dotColor = paused ? Color(152, 152, 160) : Color(239, 68, 68);
         auto dotAlpha = paused ? 1.0f : pulse;
 
         m_hitCount = 0;
@@ -305,15 +305,15 @@ namespace recrec
             SelectObject(m_memoryDc, previousFont);
         };
 
-        drawText(time, m_timeFont, 22, 40, RGB(241, 236, 250));
+        drawText(time, m_timeFont, 22, 40, RGB(245, 245, 247));
 
         if (m_minimized)
         {
             auto expandLeft = centerX - 14;
             FillRoundRect(pixels, m_width, m_height,
-                expandLeft, 46, expandLeft + 28, 70, 6, Color(46, 34, 66));
+                expandLeft, 46, expandLeft + 28, 70, 6, Color(42, 42, 46));
             addHit(expandLeft, 46, expandLeft + 28, 70, Action::Expand);
-            drawText(kExpandGlyph, m_iconFont, 46, 70, RGB(241, 236, 250));
+            drawText(kExpandGlyph, m_iconFont, 46, 70, RGB(245, 245, 247));
         }
         else
         {
@@ -323,51 +323,51 @@ namespace recrec
             auto systemAmount = systemOn ? std::min(1.0f, systemLevel * 3.5f) : 0.0f;
 
             auto micColor = micOn
-                ? Mix(Color(46, 34, 66), Color(139, 92, 246), micAmount)
-                : Color(36, 27, 52);
+                ? Mix(Color(42, 42, 46), Color(61, 220, 90), micAmount)
+                : Color(35, 35, 39);
             auto systemColor = systemOn
-                ? Mix(Color(46, 34, 66), Color(96, 165, 250), systemAmount)
-                : Color(36, 27, 52);
+                ? Mix(Color(42, 42, 46), Color(34, 197, 94), systemAmount)
+                : Color(35, 35, 39);
 
             FillRoundRect(pixels, m_width, m_height,
                 buttonLeft, 46, buttonRight, 80, 8, micColor);
             addHit(buttonLeft, 46, buttonRight, 80, Action::Mic);
             drawText(kMicGlyph, m_iconFont, 46, 80,
-                micOn ? RGB(241, 236, 250) : RGB(120, 100, 140));
+                micOn ? RGB(245, 245, 247) : RGB(120, 120, 128));
             if (!micOn)
                 DrawStrike(pixels, m_width, m_height,
-                    buttonLeft, 46, buttonRight, 80, Color(248, 113, 113));
+                    buttonLeft, 46, buttonRight, 80, Color(239, 68, 68));
 
             FillRoundRect(pixels, m_width, m_height,
                 buttonLeft, 84, buttonRight, 118, 8, systemColor);
             addHit(buttonLeft, 84, buttonRight, 118, Action::System);
             drawText(kVolumeGlyph, m_iconFont, 84, 118,
-                systemOn ? RGB(241, 236, 250) : RGB(120, 100, 140));
+                systemOn ? RGB(245, 245, 247) : RGB(120, 120, 128));
             if (!systemOn)
                 DrawStrike(pixels, m_width, m_height,
-                    buttonLeft, 84, buttonRight, 118, Color(248, 113, 113));
+                    buttonLeft, 84, buttonRight, 118, Color(239, 68, 68));
 
-            auto pauseColor = paused ? Color(139, 92, 246) : Color(46, 34, 66);
+            auto pauseColor = paused ? Color(61, 220, 90) : Color(42, 42, 46);
             FillRoundRect(pixels, m_width, m_height,
                 buttonLeft, 122, buttonRight, 156, 8, pauseColor);
             addHit(buttonLeft, 122, buttonRight, 156, Action::Pause);
             drawText(paused ? kPlayGlyph : kPauseGlyph, m_iconFont, 122, 156,
-                paused ? RGB(18, 10, 34) : RGB(241, 236, 250));
+                paused ? RGB(12, 12, 14) : RGB(245, 245, 247));
 
             FillRoundRect(pixels, m_width, m_height,
-                buttonLeft, 160, buttonRight, 194, 8, Color(248, 113, 113));
+                buttonLeft, 160, buttonRight, 194, 8, Color(239, 68, 68));
             addHit(buttonLeft, 160, buttonRight, 194, Action::Stop);
             drawText(kStopGlyph, m_iconFont, 160, 194, RGB(255, 255, 255));
 
             auto minimizeLeft = centerX - 12;
             FillRoundRect(pixels, m_width, m_height,
-                minimizeLeft, 198, minimizeLeft + 24, 222, 6, Color(36, 27, 52));
+                minimizeLeft, 198, minimizeLeft + 24, 222, 6, Color(35, 35, 39));
             addHit(minimizeLeft, 198, minimizeLeft + 24, 222, Action::Minimize);
             drawText(kMinimizeGlyph, m_iconFont, 198, 222, RGB(169, 156, 194));
 
             // Bottom grip.
             FillRoundRect(pixels, m_width, m_height, 8, 226, m_width - 8, 234, 4,
-                Color(40, 30, 58));
+                Color(48, 48, 53));
             addHit(8, 226, m_width - 8, 234, Action::None);
         }
 

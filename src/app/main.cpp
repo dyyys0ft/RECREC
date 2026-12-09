@@ -70,7 +70,7 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     auto instanceMutex = CreateMutexW(nullptr, TRUE, L"Local\\recrec-single-instance");
     if (instanceMutex && GetLastError() == ERROR_ALREADY_EXISTS)
     {
-        if (auto existing = FindWindowW(L"WinUIDesktopWin32WindowClass", L"recrec native"))
+        if (auto existing = FindWindowW(L"WinUIDesktopWin32WindowClass", L"RECREC"))
         {
             ShowWindow(existing, SW_RESTORE);
             SetForegroundWindow(existing);

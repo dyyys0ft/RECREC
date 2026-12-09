@@ -82,7 +82,7 @@ namespace recrec
             }
             auto oldBitmap = SelectObject(memoryDc, bitmap);
 
-            auto fill = CreateSolidBrush(RGB(32, 22, 52));
+            auto fill = CreateSolidBrush(RGB(17, 17, 19));
             RECT area{ 0, 0, width, height };
             FillRect(memoryDc, &area, fill);
             DeleteObject(fill);
@@ -162,12 +162,12 @@ namespace recrec
 
         void PaintContent(HDC dc, RECT const& client, PickerState& state)
         {
-            auto background = CreateSolidBrush(RGB(18, 13, 30));
+            auto background = CreateSolidBrush(RGB(17, 17, 19));
             FillRect(dc, &client, background);
             DeleteObject(background);
 
             SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, RGB(241, 236, 250));
+            SetTextColor(dc, RGB(245, 245, 247));
             auto titleFont = CreateFontW(-20, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                 CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
@@ -189,9 +189,9 @@ namespace recrec
                 auto active = i == state.active;
                 auto hovered = state.tabHover[i];
                 FillRoundRect(dc, state.tabs[i], 8,
-                    active ? RGB(139, 92, 246) : (hovered ? RGB(60, 44, 88) : RGB(36, 27, 52)),
-                    active ? RGB(139, 92, 246) : RGB(70, 54, 96));
-                SetTextColor(dc, active ? RGB(18, 10, 34) : RGB(241, 236, 250));
+                    active ? RGB(61, 220, 90) : (hovered ? RGB(48, 48, 53) : RGB(35, 35, 39)),
+                    active ? RGB(61, 220, 90) : RGB(55, 55, 62));
+                SetTextColor(dc, active ? RGB(12, 12, 14) : RGB(245, 245, 247));
                 auto text = CurrentLanguage() == Language::Spanish ? namesEs[i] : namesEn[i];
                 DrawTextW(dc, text, -1, &state.tabs[i],
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -202,8 +202,8 @@ namespace recrec
             // Confirm / cancel buttons (bottom right of the client area).
             state.okRect = RECT{ client.right - 230, client.bottom - 54, client.right - 130, client.bottom - 18 };
             state.cancelRect = RECT{ client.right - 120, client.bottom - 54, client.right - 20, client.bottom - 18 };
-            FillRoundRect(dc, state.cancelRect, 8, RGB(46, 34, 66), RGB(70, 54, 96));
-            SetTextColor(dc, RGB(241, 236, 250));
+            FillRoundRect(dc, state.cancelRect, 8, RGB(42, 42, 46), RGB(55, 55, 62));
+            SetTextColor(dc, RGB(245, 245, 247));
             auto buttonFont = CreateFontW(-13, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                 CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
@@ -211,8 +211,8 @@ namespace recrec
             auto cancelText = Tr(L"Cancel", L"Cancelar");
             DrawTextW(dc, cancelText.c_str(), -1, &state.cancelRect,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-            FillRoundRect(dc, state.okRect, 8, RGB(139, 92, 246), RGB(139, 92, 246));
-            SetTextColor(dc, RGB(18, 10, 34));
+            FillRoundRect(dc, state.okRect, 8, RGB(61, 220, 90), RGB(61, 220, 90));
+            SetTextColor(dc, RGB(12, 12, 14));
             DrawTextW(dc, L"OK", -1, &state.okRect,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             SelectObject(dc, oldButtonFont);
@@ -222,8 +222,8 @@ namespace recrec
             {
                 auto card = RECT{ kPadding, kContentTop, kWidth - kPadding,
                     kContentTop + kCardHeight };
-                FillRoundRect(dc, card, 12, RGB(30, 21, 48), RGB(139, 92, 246));
-                SetTextColor(dc, RGB(241, 236, 250));
+                FillRoundRect(dc, card, 12, RGB(27, 27, 30), RGB(61, 220, 90));
+                SetTextColor(dc, RGB(245, 245, 247));
                 auto bigFont = CreateFontW(-18, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                     CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
@@ -239,7 +239,7 @@ namespace recrec
                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                     CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
                 auto oldSmall = SelectObject(dc, smallFont);
-                SetTextColor(dc, RGB(169, 156, 194));
+                SetTextColor(dc, RGB(152, 152, 160));
                 auto hint = Tr(L"Click here, then drag a rectangle on the screen. Esc cancels.",
                     L"Haz clic aquí y arrastra un rectángulo en la pantalla. Esc cancela.");
                 RECT hintRect{ card.left + 20, card.top + 78, card.right - 20, card.top + 120 };
@@ -253,7 +253,7 @@ namespace recrec
             auto& sources = state.sets[state.active];
             if (sources.empty())
             {
-                SetTextColor(dc, RGB(169, 156, 194));
+                SetTextColor(dc, RGB(152, 152, 160));
                 auto empty = state.active == 2
                     ? Tr(L"No browser tabs found. Open a browser first.",
                          L"No hay pestañas. Abre un navegador primero.")
@@ -270,8 +270,8 @@ namespace recrec
                     continue;
 
                 auto hovered = i == state.hover || i == state.selectedCard;
-                FillRoundRect(dc, card, 12, RGB(30, 21, 48),
-                    hovered ? RGB(139, 92, 246) : RGB(70, 54, 96));
+                FillRoundRect(dc, card, 12, RGB(27, 27, 30),
+                    hovered ? RGB(61, 220, 90) : RGB(55, 55, 62));
 
                 if (i < static_cast<int>(state.thumbs[state.active].size()) &&
                     state.thumbs[state.active][i])
@@ -289,7 +289,7 @@ namespace recrec
                     DeleteDC(imageDc);
                 }
 
-                SetTextColor(dc, RGB(241, 236, 250));
+                SetTextColor(dc, RGB(245, 245, 247));
                 auto textFont = CreateFontW(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                     CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
@@ -602,10 +602,10 @@ namespace recrec
             BOOL dark = TRUE;
             DwmSetWindowAttribute(hwnd, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/,
                 &dark, sizeof(dark));
-            COLORREF caption = RGB(18, 13, 30);
+            COLORREF caption = RGB(17, 17, 19);
             DwmSetWindowAttribute(hwnd, 35 /*DWMWA_CAPTION_COLOR*/,
                 &caption, sizeof(caption));
-            COLORREF text = RGB(241, 236, 250);
+            COLORREF text = RGB(245, 245, 247);
             DwmSetWindowAttribute(hwnd, 36 /*DWMWA_TEXT_COLOR*/,
                 &text, sizeof(text));
         }

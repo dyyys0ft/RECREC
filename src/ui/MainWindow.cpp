@@ -14,6 +14,7 @@
 #include "util/Log.h"
 
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <shellapi.h>
@@ -21,6 +22,7 @@
 #include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
+#include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.UI.h>
@@ -33,6 +35,7 @@
 #include <ctime>
 #include <cmath>
 #include <filesystem>
+#include <functional>
 #include <iterator>
 #include <sstream>
 #include <thread>
@@ -41,6 +44,7 @@
 using namespace winrt;
 using namespace winrt::Microsoft::UI::Xaml;
 using namespace winrt::Microsoft::UI::Xaml::Controls;
+using namespace winrt::Microsoft::UI::Xaml::Controls::Primitives;
 using namespace winrt::Microsoft::UI::Xaml::Media;
 
 namespace recrec
@@ -64,13 +68,143 @@ namespace recrec
         Border Card(UIElement const& child)
         {
             Border border;
-            border.Background(Brush(26, 18, 42));
-            border.BorderBrush(Brush(139, 92, 246));
+            border.Background(Brush(27, 27, 30));
+            border.BorderBrush(Brush(41, 41, 46));
             border.BorderThickness(Thickness{ 1, 1, 1, 1 });
-            border.CornerRadius(CornerRadius{ 12 });
-            border.Padding(Thickness{ 12, 10, 12, 10 });
+            border.CornerRadius(CornerRadius{ 16, 16, 16, 16 });
+            border.Padding(Thickness{ 15, 13, 15, 13 });
             border.Child(child);
             return border;
+        }
+
+        ToggleButton MakeSwitch(bool on)
+        {
+            ToggleButton button;
+            button.Width(46);
+            button.Height(28);
+            button.MinWidth(0);
+            button.MinHeight(0);
+            button.Padding(Thickness{ 0, 0, 0, 0 });
+            button.Background(Brush(0, 0, 0, 0));
+            button.BorderThickness(Thickness{ 0, 0, 0, 0 });
+            button.HorizontalAlignment(HorizontalAlignment::Right);
+            button.VerticalAlignment(VerticalAlignment::Center);
+
+            auto resources = button.Resources();
+            wchar_t const* keys[] = {
+                L"ToggleButtonBackground",
+                L"ToggleButtonBackgroundPointerOver",
+                L"ToggleButtonBackgroundPressed",
+                L"ToggleButtonBackgroundChecked",
+                L"ToggleButtonBackgroundCheckedPointerOver",
+                L"ToggleButtonBackgroundCheckedPressed",
+                L"ToggleButtonBorderBrush",
+                L"ToggleButtonBorderBrushPointerOver",
+                L"ToggleButtonBorderBrushPressed",
+                L"ToggleButtonBorderBrushChecked",
+                L"ToggleButtonBorderBrushCheckedPointerOver",
+                L"ToggleButtonBorderBrushCheckedPressed"
+            };
+            for (auto key : keys)
+                resources.Insert(box_value(key), Brush(0, 0, 0, 0));
+
+            auto track = Border();
+            track.Width(44);
+            track.Height(26);
+            track.CornerRadius(CornerRadius{ 13, 13, 13, 13 });
+            track.Background(Brush(60, 60, 66));
+            track.HorizontalAlignment(HorizontalAlignment::Left);
+            track.VerticalAlignment(VerticalAlignment::Center);
+
+            auto thumb = Border();
+            thumb.Width(20);
+            thumb.Height(20);
+            thumb.CornerRadius(CornerRadius{ 10, 10, 10, 10 });
+            thumb.Background(Brush(248, 248, 250));
+            thumb.VerticalAlignment(VerticalAlignment::Center);
+
+            auto grid = Grid();
+            grid.Width(44);
+            grid.Height(26);
+            grid.Children().Append(track);
+            grid.Children().Append(thumb);
+            button.Content(grid);
+
+            auto paint = [track, thumb](bool value) mutable
+            {
+                track.Background(value ? Brush(61, 220, 90) : Brush(60, 60, 66));
+                thumb.HorizontalAlignment(value
+                    ? HorizontalAlignment::Right : HorizontalAlignment::Left);
+                thumb.Margin(value
+                    ? Thickness{ 0, 0, 3, 0 } : Thickness{ 3, 0, 0, 0 });
+            };
+            paint(on);
+            button.IsChecked(on);
+            button.Checked([paint](auto const&, auto const&) mutable { paint(true); });
+            button.Unchecked([paint](auto const&, auto const&) mutable { paint(false); });
+            return button;
+        }
+
+        Grid SwitchLine(ToggleButton const& toggle, std::wstring const& text)
+        {
+            auto grid = Grid();
+            grid.MinHeight(30);
+            ColumnDefinition first;
+            first.Width(GridLength{ 1, GridUnitType::Star });
+            grid.ColumnDefinitions().Append(first);
+            ColumnDefinition second;
+            second.Width(GridLength{ 1, GridUnitType::Auto });
+            grid.ColumnDefinitions().Append(second);
+            auto label = Label(text, 13, Brush(245, 245, 247));
+            label.VerticalAlignment(VerticalAlignment::Center);
+            label.TextTrimming(TextTrimming::CharacterEllipsis);
+            grid.Children().Append(label);
+            // The switch itself has no text, so it needs the label as its
+            // accessible name for screen readers and UI automation.
+            winrt::Microsoft::UI::Xaml::Automation::AutomationProperties::SetName(
+                toggle, winrt::hstring(text));
+            Grid::SetColumn(toggle, 1);
+            grid.Children().Append(toggle);
+            return grid;
+        }
+
+        Button FlatButton(std::wstring const& text)
+        {
+            Button button;
+            button.Content(box_value(winrt::hstring(text)));
+            button.Height(34);
+            button.Padding(Thickness{ 12, 0, 12, 0 });
+            button.CornerRadius(CornerRadius{ 9, 9, 9, 9 });
+            button.Background(Brush(42, 42, 46));
+            button.Foreground(Brush(245, 245, 247));
+            button.BorderThickness(Thickness{ 0, 0, 0, 0 });
+            button.FontSize(12);
+            return button;
+        }
+
+        // The main window is the only visible top-level window of this
+        // process with the WinUI desktop class.
+        HWND FindAppWindow()
+        {
+            struct Finder { DWORD pid; HWND found; };
+            Finder state{ GetCurrentProcessId(), nullptr };
+            EnumWindows([](HWND hwnd, LPARAM param) -> BOOL
+            {
+                auto& state = *reinterpret_cast<Finder*>(param);
+                DWORD pid = 0;
+                GetWindowThreadProcessId(hwnd, &pid);
+                if (pid != state.pid || !IsWindowVisible(hwnd))
+                    return TRUE;
+                wchar_t name[64]{};
+                GetClassNameW(hwnd, name, 64);
+                if (wcscmp(name, L"WinUIDesktopWin32WindowClass") == 0)
+                {
+                    state.found = hwnd;
+                    return FALSE;
+                }
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(&state));
+            return state.found;
         }
 
         // Assets live next to the executable (assets\logo.png) so a published
@@ -105,23 +239,104 @@ namespace recrec
             StackPanel Content{ nullptr };
         };
 
-        Section MakeSection(std::wstring const& title)
+        // A titled block whose header collapses its body. The chevron and the
+        // accessibility name follow the state; onToggle persists the choice.
+        Section MakeSection(std::wstring const& title, bool collapsed,
+            std::function<void(bool)> onToggle = {})
         {
             Section section;
             section.Box = Border();
-            section.Box.Background(Brush(32, 22, 52));
-            section.Box.BorderBrush(Brush(139, 92, 246));
-            section.Box.BorderThickness(Thickness{ 1, 1, 1, 1 });
-            section.Box.CornerRadius(CornerRadius{ 10 });
-            section.Box.Padding(Thickness{ 4, 1, 4, 3 });
+            section.Box.Background(Brush(0, 0, 0, 0));
+            section.Box.BorderThickness(Thickness{ 0, 0, 0, 0 });
+            section.Box.Padding(Thickness{ 0, 0, 0, 0 });
 
             auto panel = StackPanel();
-            panel.Spacing(2);
-            auto label = Label(title, 14, Brush(167, 139, 250));
-            label.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
-            panel.Children().Append(label);
+            panel.Spacing(8);
+
+            auto label = Label(title, 10.5, Brush(130, 130, 138));
+            label.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+            label.CharacterSpacing(110);
+            label.VerticalAlignment(VerticalAlignment::Center);
+
+            auto chevron = FontIcon();
+            chevron.FontFamily(FontFamily(L"Segoe MDL2 Assets"));
+            chevron.FontSize(11);
+            chevron.Glyph(L"\uE70D");
+            chevron.Foreground(Brush(130, 130, 138));
+            chevron.VerticalAlignment(VerticalAlignment::Center);
+
+            auto headerContent = Grid();
+            ColumnDefinition headerTitleColumn;
+            headerTitleColumn.Width(GridLength{ 1, GridUnitType::Star });
+            headerContent.ColumnDefinitions().Append(headerTitleColumn);
+            ColumnDefinition headerChevronColumn;
+            headerChevronColumn.Width(GridLength{ 1, GridUnitType::Auto });
+            headerContent.ColumnDefinitions().Append(headerChevronColumn);
+            headerContent.Children().Append(label);
+            Grid::SetColumn(chevron, 1);
+            headerContent.Children().Append(chevron);
+
+            auto header = Button();
+            header.Content(headerContent);
+            header.Padding(Thickness{ 0, 2, 0, 2 });
+            header.MinHeight(22);
+            header.HorizontalAlignment(HorizontalAlignment::Stretch);
+            header.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+            header.Background(Brush(0, 0, 0, 0));
+            header.BorderThickness(Thickness{ 0, 0, 0, 0 });
+            header.CornerRadius(CornerRadius{ 6, 6, 6, 6 });
+            // Keyboard focus: a thin green outline instead of the default
+            // white rectangle, which is far too loud on a card header.
+            header.FocusVisualPrimaryBrush(Brush(61, 220, 90));
+            header.FocusVisualSecondaryBrush(Brush(0, 0, 0, 0));
+            header.FocusVisualPrimaryThickness(Thickness{ 1, 1, 1, 1 });
+            header.FocusVisualSecondaryThickness(Thickness{ 0, 0, 0, 0 });
+            header.FocusVisualMargin(Thickness{ 0, 0, 0, 0 });
+            {
+                // A very light hover wash is the only feedback: the header
+                // must keep the flat look of the section labels.
+                auto resources = header.Resources();
+                wchar_t const* keys[] = {
+                    L"ButtonBackground",
+                    L"ButtonBorderBrush",
+                    L"ButtonBorderBrushPointerOver",
+                    L"ButtonBorderBrushPressed"
+                };
+                for (auto key : keys)
+                    resources.Insert(box_value(key), Brush(0, 0, 0, 0));
+                resources.Insert(box_value(L"ButtonBackgroundPointerOver"),
+                    Brush(255, 255, 255, 10));
+                resources.Insert(box_value(L"ButtonBackgroundPressed"),
+                    Brush(255, 255, 255, 16));
+            }
+
+            auto content = StackPanel();
+            content.Spacing(8);
+
+            panel.Children().Append(header);
+            panel.Children().Append(content);
             section.Box.Child(panel);
-            section.Content = panel;
+            section.Content = content;
+
+            auto state = std::make_shared<bool>(collapsed);
+            auto apply = [state, content, chevron, header, title](bool isCollapsed)
+            {
+                *state = isCollapsed;
+                content.Visibility(isCollapsed
+                    ? Visibility::Collapsed : Visibility::Visible);
+                chevron.Glyph(isCollapsed ? L"\uE76C" : L"\uE70D");
+                auto text = (isCollapsed ? Tr(L"Expand ", L"Expandir ")
+                                         : Tr(L"Collapse ", L"Contraer ")) + title;
+                winrt::Microsoft::UI::Xaml::Automation::AutomationProperties::SetName(
+                    header, winrt::hstring(text));
+            };
+            header.Click([state, apply, onToggle](auto const&, RoutedEventArgs const&)
+            {
+                apply(!*state);
+                if (onToggle)
+                    onToggle(*state);
+            });
+            apply(collapsed);
             return section;
         }
 
@@ -366,20 +581,20 @@ namespace recrec
         m_hardware = HardwareInfo::Detect();
 
         m_window = Window();
-        m_window.Title(L"recrec native");
+        m_window.Title(L"RECREC");
 
         auto titleBar = m_window.AppWindow().TitleBar();
         if (titleBar)
         {
-            auto background = winrt::Windows::UI::Color{ 255, 15, 11, 24 };
-            auto foreground = winrt::Windows::UI::Color{ 255, 241, 236, 250 };
+            auto background = winrt::Windows::UI::Color{ 255, 17, 17, 19 };
+            auto foreground = winrt::Windows::UI::Color{ 255, 245, 245, 247 };
             titleBar.BackgroundColor(background);
             titleBar.ForegroundColor(foreground);
             titleBar.ButtonBackgroundColor(background);
             titleBar.ButtonForegroundColor(foreground);
-            titleBar.ButtonHoverBackgroundColor(winrt::Windows::UI::Color{ 255, 46, 34, 66 });
+            titleBar.ButtonHoverBackgroundColor(winrt::Windows::UI::Color{ 255, 40, 40, 44 });
             titleBar.ButtonHoverForegroundColor(foreground);
-            titleBar.ButtonPressedBackgroundColor(winrt::Windows::UI::Color{ 255, 60, 45, 86 });
+            titleBar.ButtonPressedBackgroundColor(winrt::Windows::UI::Color{ 255, 52, 52, 58 });
             titleBar.ButtonPressedForegroundColor(foreground);
         }
 
@@ -445,7 +660,7 @@ namespace recrec
                     L"El guardado se atascó - sigue en segundo plano. El archivo queda incompleto hasta que termine: ");
             }
             SetStatus(rescue + m_savePath);
-            m_statusText.Foreground(Brush(251, 191, 36));
+            m_statusText.Foreground(Brush(250, 204, 21));
             Log(L"WATCHDOG: finalize stuck for " + std::to_wstring(elapsed) +
                 L"s; the UI was released and the save continues in the background");
         });
@@ -514,18 +729,32 @@ namespace recrec
     {
         m_window.Activate();
 
+        // DWM caption colors: the AppWindowTitleBar colors are ignored on
+        // Windows builds that paint the accent color on active title bars.
+        if (auto hwnd = FindAppWindow())
+        {
+            BOOL dark = TRUE;
+            DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
+            COLORREF caption = RGB(17, 17, 19);
+            DwmSetWindowAttribute(hwnd, 35, &caption, sizeof(caption));
+            COLORREF text = RGB(245, 245, 247);
+            DwmSetWindowAttribute(hwnd, 36, &text, sizeof(text));
+            COLORREF border = RGB(41, 41, 46);
+            DwmSetWindowAttribute(hwnd, 34, &border, sizeof(border));
+        }
+
         auto titleBar = m_window.AppWindow().TitleBar();
         if (titleBar)
         {
-            auto background = winrt::Windows::UI::Color{ 255, 15, 11, 24 };
-            auto foreground = winrt::Windows::UI::Color{ 255, 241, 236, 250 };
+            auto background = winrt::Windows::UI::Color{ 255, 17, 17, 19 };
+            auto foreground = winrt::Windows::UI::Color{ 255, 245, 245, 247 };
             titleBar.BackgroundColor(background);
             titleBar.ForegroundColor(foreground);
             titleBar.ButtonBackgroundColor(background);
             titleBar.ButtonForegroundColor(foreground);
-            titleBar.ButtonHoverBackgroundColor(winrt::Windows::UI::Color{ 255, 46, 34, 66 });
+            titleBar.ButtonHoverBackgroundColor(winrt::Windows::UI::Color{ 255, 40, 40, 44 });
             titleBar.ButtonHoverForegroundColor(foreground);
-            titleBar.ButtonPressedBackgroundColor(winrt::Windows::UI::Color{ 255, 60, 45, 86 });
+            titleBar.ButtonPressedBackgroundColor(winrt::Windows::UI::Color{ 255, 52, 52, 58 });
             titleBar.ButtonPressedForegroundColor(foreground);
         }
 
@@ -538,31 +767,34 @@ namespace recrec
         auto workWidth = static_cast<int>(work.Width);
         auto workHeight = static_cast<int>(work.Height);
 
-        // Adaptive UI scale. The design is 900 x 587 DIP (two columns); the
-        // Viewbox renders it at exactly the same aspect, so the window opens
-        // at a size that makes the design fill a comfortable part of the
-        // screen. Small screens shrink it slightly, big screens grow it, and
-        // the scale is capped so 4K does not produce oversized text.
+        // The UI is one responsive column: the window opens at a comfortable
+        // reading width and the content scrolls when the screen is short.
+        // There is no fixed design size or Viewbox scaling, so resizing the
+        // window reflows the layout instead of shrinking the whole menu.
+        // GetDpiForWindow is available before the XAML island loads, unlike
+        // XamlRoot.RasterizationScale().
         double raster = 1.0;
-        if (auto xamlRoot = m_window.Content().XamlRoot())
-            raster = xamlRoot.RasterizationScale();
+        if (auto hwnd = FindAppWindow())
+        {
+            auto dpi = GetDpiForWindow(hwnd);
+            if (dpi > 0)
+                raster = static_cast<double>(dpi) / 96.0;
+        }
         if (!(raster > 0.0))
             raster = 1.0;
 
-        double const designWidth = 932.0;   // 900 content + 16+16 root margin
-        double const designHeight = 619.0;  // 587 content + 16+16 root margin
         double const titleBarDip = 40.0;
         double const workDipWidth = workWidth / raster;
         double const workDipHeight = workHeight / raster;
-        double uiScale = std::min(
-            workDipWidth * 0.97 / designWidth,
-            std::max(0.0, workDipHeight - titleBarDip) * 0.99 / designHeight);
-        uiScale = std::clamp(uiScale, 0.95, 1.7);
 
-        auto width = std::min(workWidth, static_cast<int>(std::lround(
-            designWidth * uiScale * raster)));
+        double const widthDip = std::clamp(workDipWidth - 64.0, 420.0, 640.0);
+        double const heightDip = std::clamp(workDipHeight - titleBarDip - 32.0,
+            560.0, 900.0);
+
+        auto width = std::min(workWidth,
+            static_cast<int>(std::lround(widthDip * raster)));
         auto height = std::min(workHeight, static_cast<int>(std::lround(
-            (designHeight * uiScale + titleBarDip) * raster)));
+            (heightDip + titleBarDip) * raster)));
         auto x = static_cast<int>(work.X) + (workWidth - width) / 2;
         auto y = static_cast<int>(work.Y) + (workHeight - height) / 2;
         m_window.AppWindow().MoveAndResize({ x, y, width, height });
@@ -584,16 +816,12 @@ namespace recrec
     {
         auto root = Grid();
         root.RequestedTheme(ElementTheme::Dark);
-        root.Background(Brush(15, 11, 24));
+        root.Background(Brush(17, 17, 19));
         root.Margin(Thickness{ 16, 16, 16, 16 });
+        // One column: fixed header, scrolling content, fixed footer.
         root.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
+        root.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Star }));
         root.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
-        // Two columns side by side on a desktop screen. Stacking everything in
-        // one 480 DIP column made the design ~1080 DIP tall, so it always had
-        // to be scaled down to fit the window and the text looked tiny.
-        root.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
-        root.ColumnDefinitions().Append(Col(GridLength{ 14, GridUnitType::Pixel }));
-        root.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
 
         // ---------------------------------------------------------------- header
         auto header = Grid();
@@ -629,7 +857,7 @@ namespace recrec
         }
         brand.Children().Append(logo);
 
-        auto appTitle = Label(L"recrec", 22, Brush(241, 236, 250));
+        auto appTitle = Label(L"recrec", 22, Brush(245, 245, 247));
         appTitle.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
         appTitle.VerticalAlignment(VerticalAlignment::Center);
         brand.Children().Append(appTitle);
@@ -639,9 +867,9 @@ namespace recrec
         infoButton.Width(34);
         infoButton.Height(34);
         infoButton.Padding(Thickness{ 0, 0, 0, 0 });
-        infoButton.CornerRadius(CornerRadius{ 8 });
-        infoButton.Background(Brush(46, 34, 66));
-        infoButton.Foreground(Brush(241, 236, 250));
+        infoButton.CornerRadius(CornerRadius{ 8, 8, 8, 8 });
+        infoButton.Background(Brush(40, 40, 44));
+        infoButton.Foreground(Brush(245, 245, 247));
         infoButton.BorderThickness(Thickness{ 0, 0, 0, 0 });
         {
             auto icon = FontIcon();
@@ -657,9 +885,9 @@ namespace recrec
         refreshButton.Width(34);
         refreshButton.Height(34);
         refreshButton.Padding(Thickness{ 0, 0, 0, 0 });
-        refreshButton.CornerRadius(CornerRadius{ 8 });
-        refreshButton.Background(Brush(46, 34, 66));
-        refreshButton.Foreground(Brush(241, 236, 250));
+        refreshButton.CornerRadius(CornerRadius{ 8, 8, 8, 8 });
+        refreshButton.Background(Brush(40, 40, 44));
+        refreshButton.Foreground(Brush(245, 245, 247));
         refreshButton.BorderThickness(Thickness{ 0, 0, 0, 0 });
         {
             auto icon = FontIcon();
@@ -676,9 +904,9 @@ namespace recrec
         m_updateButton.Width(34);
         m_updateButton.Height(34);
         m_updateButton.Padding(Thickness{ 0, 0, 0, 0 });
-        m_updateButton.CornerRadius(CornerRadius{ 8 });
-        m_updateButton.Background(Brush(46, 34, 66));
-        m_updateButton.Foreground(Brush(241, 236, 250));
+        m_updateButton.CornerRadius(CornerRadius{ 8, 8, 8, 8 });
+        m_updateButton.Background(Brush(40, 40, 44));
+        m_updateButton.Foreground(Brush(245, 245, 247));
         m_updateButton.BorderThickness(Thickness{ 0, 0, 0, 0 });
         {
             auto icon = FontIcon();
@@ -700,19 +928,10 @@ namespace recrec
         headerButtons.Children().Append(infoButton);
         Grid::SetColumn(headerButtons, 2);
         header.Children().Append(headerButtons);
-        Grid::SetColumnSpan(header, 3);
         root.Children().Append(header);
 
         // --------------------------------------------------------------- sources
-        auto left = Grid();
-        left.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
-        left.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
-        left.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
-        left.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
-
-        auto title = Label(Tr(L"SOURCES", L"FUENTES"), 13, Brush(169, 156, 194));
-        title.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
-        left.Children().Append(title);
+        auto sourcesSection = MakeSection(Tr(L"SOURCES", L"FUENTES"), false);
 
         m_kindBox = ComboBox();
         m_kindBox.Visibility(Visibility::Collapsed);
@@ -738,15 +957,15 @@ namespace recrec
         {
             auto resources = m_sourceList.Resources();
             resources.Insert(box_value(L"ListViewItemBackgroundSelected"),
-                Brush(139, 92, 246));
+                Brush(61, 220, 90));
             resources.Insert(box_value(L"ListViewItemBackgroundSelectedPointerOver"),
-                Brush(157, 112, 250));
+                Brush(84, 232, 112));
             resources.Insert(box_value(L"ListViewItemBackgroundSelectedPressed"),
-                Brush(120, 76, 226));
+                Brush(44, 196, 74));
             resources.Insert(box_value(L"ListViewItemForegroundSelected"),
-                Brush(18, 10, 34));
+                Brush(12, 12, 14));
             resources.Insert(box_value(L"ListViewItemSelectionIndicatorBrush"),
-                Brush(139, 92, 246));
+                Brush(61, 220, 90));
         }
         m_sourceList.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
         {
@@ -765,7 +984,7 @@ namespace recrec
         // A Grid (not a horizontal StackPanel) so the button stretches to the
         // full width of the sources card.
         auto sourceButtons = Grid();
-        sourceButtons.Margin(Thickness{ 0, 10, 0, 0 });
+        sourceButtons.Margin(Thickness{ 0, 2, 0, 0 });
 
         m_regionButton = Button();
         m_regionButton.Content(box_value(winrt::hstring(
@@ -775,12 +994,16 @@ namespace recrec
         m_regionButton.Visibility(Visibility::Collapsed);
 
         m_sourceLabel = Label(Tr(L"No source selected", L"Ninguna fuente seleccionada"),
-            13, Brush(241, 236, 250));
+            13, Brush(245, 245, 247));
         m_sourceLabel.Visibility(Visibility::Collapsed);
 
         auto chooseButton = Button();
         chooseButton.HorizontalAlignment(HorizontalAlignment::Stretch);
         chooseButton.Height(38);
+        chooseButton.CornerRadius(CornerRadius{ 10, 10, 10, 10 });
+        chooseButton.Background(Brush(42, 42, 46));
+        chooseButton.Foreground(Brush(245, 245, 247));
+        chooseButton.BorderThickness(Thickness{ 0, 0, 0, 0 });
         chooseButton.Content(box_value(winrt::hstring(
             Tr(L"Choose source...", L"Elegir fuente..."))));
         chooseButton.Click([this](auto const&, RoutedEventArgs const&)
@@ -807,27 +1030,47 @@ namespace recrec
         });
         sourceButtons.Children().Append(chooseButton);
 
+        sourcesSection.Content.Children().Append(sourceButtons);
 
-        Grid::SetRow(sourceButtons, 3);
-        left.Children().Append(sourceButtons);
+        auto sourcesCard = Card(sourcesSection.Box);
 
-        auto sourcesCard = Card(left);
+        // ------------------------------------------------------ the only column
+        // Cards are built in code order but shown in reading order, so three
+        // slots collect them and the single visible column is assembled at the
+        // end of BuildUi: sources + preview + record button, then settings and
+        // audio, then save and transcription.
+        auto topSlot = StackPanel();
+        topSlot.Spacing(12);
+        topSlot.Children().Append(sourcesCard);
 
-        // ------------------------------------------------------- layout columns
-        // Left: what is being recorded (sources, live preview, start button).
-        // Right: every setting and action.
-        auto leftColumn = StackPanel();
-        leftColumn.Spacing(12);
-        leftColumn.Children().Append(sourcesCard);
-        Grid::SetColumn(leftColumn, 0);
-        Grid::SetRow(leftColumn, 1);
-        root.Children().Append(leftColumn);
+        auto settingsSlot = StackPanel();
+        settingsSlot.Spacing(12);
 
-        auto rightColumn = StackPanel();
-        rightColumn.Spacing(12);
-        Grid::SetColumn(rightColumn, 2);
-        Grid::SetRow(rightColumn, 1);
-        root.Children().Append(rightColumn);
+        auto bottomSlot = StackPanel();
+        bottomSlot.Spacing(12);
+
+        // One scrollable column that stretches with the window, capped at a
+        // readable measure on very wide screens. The host (not the stack) is
+        // what gets centered, so the cards always fill the reader's column.
+        auto column = StackPanel();
+        column.Spacing(12);
+        column.HorizontalAlignment(HorizontalAlignment::Stretch);
+
+        auto scroll = ScrollViewer();
+        scroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        scroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+        scroll.HorizontalScrollMode(ScrollMode::Disabled);
+        scroll.VerticalScrollMode(ScrollMode::Enabled);
+        scroll.ZoomMode(ZoomMode::Disabled);
+        scroll.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+        scroll.VerticalContentAlignment(VerticalAlignment::Top);
+        scroll.Content(column);
+
+        // Capped and centered on wide windows, full width on narrow ones.
+        scroll.MaxWidth(720);
+        scroll.HorizontalAlignment(HorizontalAlignment::Stretch);
+        Grid::SetRow(scroll, 1);
+        root.Children().Append(scroll);
 
         auto previewGrid = Grid();
         m_previewPanel = SwapChainPanel();
@@ -848,12 +1091,12 @@ namespace recrec
         });
         previewGrid.Children().Append(m_previewPanel);
 
-        m_previewMessage = Label(Tr(L"Select a source", L"Selecciona una fuente"), 13, Brush(169, 156, 194));
+        m_previewMessage = Label(Tr(L"Select a source", L"Selecciona una fuente"), 13, Brush(152, 152, 160));
         m_previewMessage.HorizontalAlignment(HorizontalAlignment::Center);
         m_previewMessage.VerticalAlignment(VerticalAlignment::Center);
         previewGrid.Children().Append(m_previewMessage);
 
-        m_countdownText = Label(L"", 64, Brush(139, 92, 246));
+        m_countdownText = Label(L"", 64, Brush(61, 220, 90));
         m_countdownText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
         m_countdownText.HorizontalAlignment(HorizontalAlignment::Center);
         m_countdownText.VerticalAlignment(VerticalAlignment::Center);
@@ -862,33 +1105,41 @@ namespace recrec
         previewGrid.Children().Append(m_countdownText);
 
         m_busyOverlay = Grid();
-        m_busyOverlay.Background(Brush(15, 11, 24, 220));
+        m_busyOverlay.Background(Brush(17, 17, 19, 235));
         m_busyOverlay.Visibility(Visibility::Collapsed);
         auto busyStack = StackPanel();
         busyStack.HorizontalAlignment(HorizontalAlignment::Center);
         busyStack.VerticalAlignment(VerticalAlignment::Center);
         busyStack.Spacing(8);
-        m_busyIcon = Label(L"\u23F3", 26, Brush(139, 92, 246));
+        m_busyIcon = Label(L"\u23F3", 26, Brush(61, 220, 90));
         m_busyIcon.HorizontalAlignment(HorizontalAlignment::Center);
         busyStack.Children().Append(m_busyIcon);
-        m_busyText = Label(L"", 12.5, Brush(241, 236, 250));
+        m_busyText = Label(L"", 12.5, Brush(245, 245, 247));
         m_busyText.HorizontalAlignment(HorizontalAlignment::Center);
         busyStack.Children().Append(m_busyText);
         m_busyOverlay.Children().Append(busyStack);
         previewGrid.Children().Append(m_busyOverlay);
 
-        m_previewCard = Card(previewGrid);
-        m_previewCard.Height(260);
+        m_previewCollapsed = false;
+        auto previewSection = MakeSection(Tr(L"PREVIEW", L"VISTA PREVIA"),
+            m_previewCollapsed,
+            [this](bool collapsed)
+            {
+                m_previewCollapsed = collapsed;
+                UpdatePreviewHeight();
+            });
+        previewSection.Content.Children().Append(previewGrid);
+        m_previewCard = Card(previewSection.Box);
         // 5 px on each side: total width = preview width + 10 px.
         m_previewCard.Padding(Thickness{ 5, 10, 5, 10 });
-        leftColumn.Children().Append(m_previewCard);
+        topSlot.Children().Append(m_previewCard);
 
         // ------------------------------------------------------- inline settings
         auto settingsPanel = StackPanel();
-        settingsPanel.Spacing(3);
+        settingsPanel.Spacing(13);
 
         // PROFILE -----------------------------------------------------------
-        auto profileSection = MakeSection(Tr(L"LANGUAGE", L"IDIOMA"));
+        auto profileSection = MakeSection(Tr(L"LANGUAGE", L"IDIOMA"), true);
         m_profileBox = ComboBox();
         m_profileBox.HorizontalAlignment(HorizontalAlignment::Stretch);
         m_profileBox.Items().Append(box_value(winrt::hstring(
@@ -910,8 +1161,6 @@ namespace recrec
 
         auto languageStack = StackPanel();
         languageStack.Spacing(3);
-        languageStack.Children().Append(Label(
-            Tr(L"Language", L"Idioma"), 12, Brush(169, 156, 194)));
         m_languageBox = ComboBox();
         m_languageBox.HorizontalAlignment(HorizontalAlignment::Stretch);
         m_languageBox.Items().Append(box_value(L"English"));
@@ -933,7 +1182,7 @@ namespace recrec
         settingsPanel.Children().Append(profileSection.Box);
 
         // VIDEO -------------------------------------------------------------
-        auto videoSection = MakeSection(Tr(L"VIDEO", L"VÍDEO"));
+        auto videoSection = MakeSection(Tr(L"VIDEO", L"VÍDEO"), true);
         auto videoRow = Grid();
         videoRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
         videoRow.ColumnDefinitions().Append(Col(GridLength{ 8, GridUnitType::Pixel }));
@@ -942,7 +1191,7 @@ namespace recrec
         auto resolutionStack = StackPanel();
         resolutionStack.Spacing(3);
         resolutionStack.Children().Append(Label(
-            Tr(L"Resolution", L"Resolución"), 12, Brush(169, 156, 194)));
+            Tr(L"Resolution", L"Resolución"), 12, Brush(152, 152, 160)));
         m_resolutionBox = ComboBox();
         m_resolutionBox.HorizontalAlignment(HorizontalAlignment::Stretch);
         m_resolutionBox.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
@@ -964,7 +1213,7 @@ namespace recrec
         auto fpsStack = StackPanel();
         fpsStack.Spacing(3);
         Grid::SetColumn(fpsStack, 2);
-        fpsStack.Children().Append(Label(Tr(L"FPS", L"FPS"), 12, Brush(169, 156, 194)));
+        fpsStack.Children().Append(Label(Tr(L"FPS", L"FPS"), 12, Brush(152, 152, 160)));
         m_fpsBox = ComboBox();
         m_fpsBox.HorizontalAlignment(HorizontalAlignment::Stretch);
         int const fpsValues[] = { 5, 10, 15, 30, 60 };
@@ -1008,7 +1257,7 @@ namespace recrec
         qualityStack.Spacing(3);
         Grid::SetColumn(qualityStack, 0);
         qualityStack.Children().Append(Label(
-            Tr(L"Quality", L"Calidad"), 12, Brush(169, 156, 194)));
+            Tr(L"Quality", L"Calidad"), 12, Brush(152, 152, 160)));
         m_qualityBox = ComboBox();
         m_qualityBox.HorizontalAlignment(HorizontalAlignment::Stretch);
         m_qualityBox.Items().Append(box_value(L"Ligera - 1,5 Mbps"));
@@ -1049,7 +1298,7 @@ namespace recrec
         codecStack.Spacing(3);
         Grid::SetColumn(codecStack, 2);
         codecStack.Children().Append(Label(
-            Tr(L"Format", L"Formato"), 12, Brush(169, 156, 194)));
+            Tr(L"Format", L"Formato"), 12, Brush(152, 152, 160)));
         m_codecBox = ComboBox();
         m_codecBox.HorizontalAlignment(HorizontalAlignment::Stretch);
         m_codecBox.Items().Append(box_value(winrt::hstring(
@@ -1082,7 +1331,7 @@ namespace recrec
         settingsPanel.Children().Append(videoSection.Box);
 
         // RECORDING ---------------------------------------------------------
-        auto recordingSection = MakeSection(Tr(L"RECORDING", L"GRABACIÓN"));
+        auto recordingSection = MakeSection(Tr(L"RECORDING", L"GRABACIÓN"), true);
         auto recordingRow = Grid();
         recordingRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
         recordingRow.ColumnDefinitions().Append(Col(GridLength{ 8, GridUnitType::Pixel }));
@@ -1091,7 +1340,7 @@ namespace recrec
         auto countdownStack = StackPanel();
         countdownStack.Spacing(3);
         countdownStack.Children().Append(Label(
-            Tr(L"Countdown", L"Cuenta atrás"), 12, Brush(169, 156, 194)));
+            Tr(L"Countdown", L"Cuenta atrás"), 12, Brush(152, 152, 160)));
         auto countdownLine = StackPanel();
         countdownLine.Orientation(Orientation::Horizontal);
         countdownLine.Spacing(6);
@@ -1128,7 +1377,7 @@ namespace recrec
         m_countdownValue = Label(
             std::to_wstring(m_settings->countdownSeconds > 0
                 ? m_settings->countdownSeconds : 5) + L" s",
-            10.5, Brush(169, 156, 194));
+            10.5, Brush(152, 152, 160));
         m_countdownValue.Visibility(
             countdownSelected == 4 ? Visibility::Visible : Visibility::Collapsed);
 
@@ -1172,15 +1421,9 @@ namespace recrec
         countdownStack.Children().Append(countdownLine);
         recordingRow.Children().Append(countdownStack);
 
-        auto hudStack = StackPanel();
-        hudStack.Spacing(3);
-        Grid::SetColumn(hudStack, 2);
-        hudStack.Children().Append(Label(
-            Tr(L"Floating control", L"Control flotante"), 12, Brush(169, 156, 194)));
-        m_showHudBox = CheckBox();
-        m_showHudBox.Content(box_value(winrt::hstring(
-            Tr(L"Show HUD", L"Mostrar HUD"))));
-        m_showHudBox.IsChecked(m_settings->showHud);
+        recordingSection.Content.Children().Append(recordingRow);
+
+        m_showHudBox = MakeSwitch(m_settings->showHud);
         m_showHudBox.Click([this](auto const&, RoutedEventArgs const&)
         {
             auto checked = m_showHudBox.IsChecked();
@@ -1194,31 +1437,16 @@ namespace recrec
                     HideHud();
             }
         });
-        hudStack.Children().Append(m_showHudBox);
-        recordingRow.Children().Append(hudStack);
-        recordingSection.Content.Children().Append(recordingRow);
 
-        auto checks = StackPanel();
-        checks.Orientation(Orientation::Horizontal);
-        checks.Spacing(12);
-        m_askNameBox = CheckBox();
-        m_askNameBox.Content(box_value(winrt::hstring(
-            Tr(L"Ask for filename", L"Preguntar nombre"))));
-        m_askNameBox.IsChecked(m_settings->askFileName);
+        m_askNameBox = MakeSwitch(m_settings->askFileName);
         m_askNameBox.Click([this](auto const&, RoutedEventArgs const&)
         {
             auto checked = m_askNameBox.IsChecked();
             m_settings->askFileName = checked ? checked.Value() : false;
             m_settings->Save();
         });
-        checks.Children().Append(m_askNameBox);
 
-        m_webcamBox = CheckBox();
-        m_webcamBox.Content(box_value(winrt::hstring(
-            Tr(L"Webcam", L"C\u00e1mara web"))));
-        m_webcamBox.IsChecked(m_settings->webcamEnabled);
-        if (m_recordHudBox)
-            m_recordHudBox.IsChecked(m_settings->recordHud);
+        m_webcamBox = MakeSwitch(m_settings->webcamEnabled);
         m_webcamBox.Click([this](auto const&, RoutedEventArgs const&)
         {
             auto checked = m_webcamBox.IsChecked();
@@ -1229,29 +1457,48 @@ namespace recrec
             else
                 StopWebcam();
         });
-        checks.Children().Append(m_webcamBox);
 
-        m_recordHudBox = CheckBox();
-        m_recordHudBox.Content(box_value(winrt::hstring(
-            Tr(L"Record HUD", L"Grabar HUD"))));
-        m_recordHudBox.IsChecked(m_settings->recordHud);
+        m_recordHudBox = MakeSwitch(m_settings->recordHud);
         m_recordHudBox.Click([this](auto const&, RoutedEventArgs const&)
         {
             auto checked = m_recordHudBox.IsChecked();
             m_settings->recordHud = checked ? checked.Value() : false;
             m_settings->Save();
         });
-        checks.Children().Append(m_recordHudBox);
-        recordingSection.Content.Children().Append(checks);
+
+        auto switchList = Grid();
+        switchList.Margin(Thickness{ 0, 4, 0, 0 });
+        switchList.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
+        switchList.ColumnDefinitions().Append(Col(GridLength{ 16, GridUnitType::Pixel }));
+        switchList.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
+        switchList.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
+        switchList.RowDefinitions().Append(Row(GridLength{ 1, GridUnitType::Auto }));
+
+        auto hudLine = SwitchLine(m_showHudBox,
+            Tr(L"Floating HUD", L"HUD flotante"));
+        switchList.Children().Append(hudLine);
+        auto recordHudLine = SwitchLine(m_recordHudBox,
+            Tr(L"Record HUD", L"Grabar HUD"));
+        Grid::SetColumn(recordHudLine, 2);
+        switchList.Children().Append(recordHudLine);
+        auto webcamLine = SwitchLine(m_webcamBox, Tr(L"Webcam", L"C\u00e1mara web"));
+        Grid::SetRow(webcamLine, 1);
+        switchList.Children().Append(webcamLine);
+        auto askLine = SwitchLine(m_askNameBox,
+            Tr(L"Ask for name", L"Pedir nombre"));
+        Grid::SetRow(askLine, 1);
+        Grid::SetColumn(askLine, 2);
+        switchList.Children().Append(askLine);
+        recordingSection.Content.Children().Append(switchList);
         settingsPanel.Children().Append(recordingSection.Box);
 
         auto settingsCard = Card(settingsPanel);
-        rightColumn.Children().Append(settingsCard);
+        settingsSlot.Children().Append(settingsCard);
 
         auto bottom = StackPanel();
-        bottom.Spacing(4);
-        bottom.Margin(Thickness{ 0, 8, 0, 0 });
-        rightColumn.Children().Append(bottom);
+        bottom.Spacing(13);
+        auto bottomCard = Card(bottom);
+        settingsSlot.Children().Append(bottomCard);
 
         auto transcribeRow = StackPanel();
         transcribeRow.Orientation(Orientation::Horizontal);
@@ -1287,7 +1534,7 @@ namespace recrec
                 nullptr, nullptr, SW_SHOWNORMAL);
         });
         transcribeRow.Children().Append(openTexts);
-        auto transcribeSection = MakeSection(Tr(L"TRANSCRIPTION", L"TRANSCRIPCIÓN"));
+        auto transcribeSection = MakeSection(Tr(L"TRANSCRIPTION", L"TRANSCRIPCIÓN"), true);
         transcribeSection.Content.Children().Append(transcribeRow);
 
         // Whisper is an optional component of the installer: when it is not
@@ -1312,23 +1559,16 @@ namespace recrec
         m_transcribeHint.Visibility(m_transcriptionReady ? Visibility::Collapsed : Visibility::Visible);
         transcribeSection.Content.Children().Append(m_transcribeHint);
 
-        // Transcription is a follow-up action, so it lives under the preview
-        // in the left column (appended below, after the start button).
+        // Transcription is a follow-up action, so it goes to the bottom slot
+        // with SAVE (shown after the audio controls).
 
         // Microphone: a check box decides whether it is recorded, and while it
         // is checked the combo shows (and picks) the device it comes from.
-        auto micRow = Grid();
-        micRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
-        micRow.ColumnDefinitions().Append(Col(GridLength{ 190, GridUnitType::Pixel }));
-
-        m_microphoneBox = CheckBox();
-        m_microphoneBox.Content(box_value(winrt::hstring(
-            Tr(L"Microphone", L"Micrófono"))));
-        m_microphoneBox.IsChecked(m_settings->microphoneEnabled);
-        m_microphoneBox.VerticalAlignment(VerticalAlignment::Center);
+        auto audioSection = MakeSection(Tr(L"AUDIO", L"AUDIO"), true);
+        m_microphoneBox = MakeSwitch(m_settings->microphoneEnabled);
         ToolTipService::SetToolTip(m_microphoneBox, box_value(winrt::hstring(Tr(
-            L"Record the microphone. When checked, the combo on the right chooses which device it records from.",
-            L"Graba el micrófono. Si está marcado, el desplegable de la derecha elige de qué dispositivo se graba."))));
+            L"Record the microphone. When on, the combo below picks the device.",
+            L"Graba el micr\u00f3fono. Si est\u00e1 activo, el desplegable elige el dispositivo."))));
         m_microphoneBox.Click([this](auto const&, RoutedEventArgs const&)
         {
             auto checked = m_microphoneBox.IsChecked();
@@ -1338,7 +1578,8 @@ namespace recrec
                 m_micBox.Visibility(m_settings->microphoneEnabled
                     ? Visibility::Visible : Visibility::Collapsed);
         });
-        micRow.Children().Append(m_microphoneBox);
+        audioSection.Content.Children().Append(SwitchLine(m_microphoneBox,
+            Tr(L"Microphone", L"Micr\u00f3fono")));
 
         m_micBox = ComboBox();
         m_micBox.HorizontalAlignment(HorizontalAlignment::Stretch);
@@ -1351,31 +1592,19 @@ namespace recrec
                 m_settings->Save();
             }
         });
-        Grid::SetColumn(m_micBox, 1);
         m_micBox.Visibility(m_settings->microphoneEnabled
             ? Visibility::Visible : Visibility::Collapsed);
-        micRow.Children().Append(m_micBox);
-        auto audioSection = MakeSection(Tr(L"AUDIO", L"AUDIO"));
-        audioSection.Content.Children().Append(micRow);
+        audioSection.Content.Children().Append(m_micBox);
 
-        // Computer audio: what is heard on the speakers. The combo on the
-        // right is the level recorded from the loopback.
-        auto gainRow = Grid();
-        gainRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
-        gainRow.ColumnDefinitions().Append(Col(GridLength{ 190, GridUnitType::Pixel }));
-        m_systemAudioBox = CheckBox();
-        m_systemAudioBox.Content(box_value(winrt::hstring(
-            Tr(L"Computer audio", L"Audio del ordenador"))));
-        m_systemAudioBox.IsChecked(m_settings->systemAudio);
+        m_systemAudioBox = MakeSwitch(m_settings->systemAudio);
         m_systemAudioBox.Click([this](auto const&, RoutedEventArgs const&)
         {
             auto checked = m_systemAudioBox.IsChecked();
             m_settings->systemAudio = checked ? checked.Value() : false;
             m_settings->Save();
         });
-        m_systemAudioBox.VerticalAlignment(VerticalAlignment::Center);
-        gainRow.Children().Append(m_systemAudioBox);
-        audioSection.Content.Children().Append(gainRow);
+        audioSection.Content.Children().Append(SwitchLine(m_systemAudioBox,
+            Tr(L"Computer audio", L"Audio del ordenador")));
 
         // Recorded computer audio reflects the raw mix level of the default
         // output, which can be far below what is heard live (player volume,
@@ -1389,11 +1618,12 @@ namespace recrec
         m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(L"+18 dB", L"+18 dB"))));
         m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(L"+24 dB", L"+24 dB"))));
         m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(L"+30 dB", L"+30 dB"))));
-        m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(L"+36 dB (maximum)", L"+36 dB (máximo)"))));
+        m_systemGainBox.Items().Append(box_value(winrt::hstring(Tr(
+            L"+36 dB (maximum)", L"+36 dB (m\u00e1ximo)"))));
         m_systemGainBox.SelectedIndex(m_settings->systemGainDb / 6);
         ToolTipService::SetToolTip(m_systemGainBox, box_value(winrt::hstring(Tr(
             L"Computer audio is recorded at the source's own level, even when the speakers are quiet or Windows lowers other sounds while the microphone is on. Pick a +N dB value only to make it louder still.",
-            L"El audio del ordenador se graba al nivel de la fuente, aunque los altavoces estén bajos o Windows baje el resto de sonidos mientras el micrófono está activo. Elige un valor +N dB solo para que suene aún más alto."))));
+            L"El audio del ordenador se graba al nivel de la fuente, aunque los altavoces est\u00e9n bajos o Windows baje el resto de sonidos mientras el micr\u00f3fono est\u00e1 activo. Elige un valor +N dB solo para que suene a\u00fan m\u00e1s alto."))));
         m_systemGainBox.SelectionChanged([this](auto const&, SelectionChangedEventArgs const&)
         {
             auto index = m_systemGainBox.SelectedIndex();
@@ -1403,15 +1633,14 @@ namespace recrec
                 m_settings->Save();
             }
         });
-        Grid::SetColumn(m_systemGainBox, 1);
-        gainRow.Children().Append(m_systemGainBox);
+        audioSection.Content.Children().Append(m_systemGainBox);
         bottom.Children().Append(audioSection.Box);
 
         auto outputRow = Grid();
         outputRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
         outputRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Auto }));
         outputRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Auto }));
-        m_outputText = Label(L"", 12.5, Brush(241, 236, 250));
+        m_outputText = Label(L"", 12.5, Brush(245, 245, 247));
         m_outputText.TextTrimming(TextTrimming::CharacterEllipsis);
         m_outputText.VerticalAlignment(VerticalAlignment::Center);
         outputRow.Children().Append(m_outputText);
@@ -1438,13 +1667,10 @@ namespace recrec
         open.Click([this](auto const&, RoutedEventArgs const&) { OpenOutputFolder(); });
         Grid::SetColumn(open, 2);
         outputRow.Children().Append(open);
-        auto outputSection = MakeSection(Tr(L"SAVE", L"GUARDAR"));
+        auto outputSection = MakeSection(Tr(L"SAVE", L"GUARDAR"), true);
         outputSection.Content.Children().Append(outputRow);
 
-        m_checkUpdatesBox = CheckBox();
-        m_checkUpdatesBox.Content(box_value(winrt::hstring(
-            Tr(L"Check for updates automatically", L"Buscar actualizaciones automaticamente"))));
-        m_checkUpdatesBox.IsChecked(m_settings->checkForUpdates);
+        m_checkUpdatesBox = MakeSwitch(m_settings->checkForUpdates);
         ToolTipService::SetToolTip(m_checkUpdatesBox, box_value(winrt::hstring(Tr(
             L"At startup and every 24 hours. The update dialog never installs anything without asking.",
             L"Al iniciar y cada 24 horas. El dialogo de actualizacion nunca instala nada sin preguntar."))));
@@ -1459,49 +1685,225 @@ namespace recrec
                 CheckForUpdates(false);
             }
         });
-        outputSection.Content.Children().Append(m_checkUpdatesBox);
-        bottom.Children().Append(outputSection.Box);
+        outputSection.Content.Children().Append(SwitchLine(m_checkUpdatesBox,
+            Tr(L"Check for updates automatically", L"Buscar actualizaciones automaticamente")));
+        // SAVE is collected in the bottom slot, below the audio card.
 
         // Start/stop lives right under the preview so the main action is next
         // to the image of what will be recorded.
         auto startStack = StackPanel();
-        startStack.Spacing(4);
+        startStack.Spacing(8);
         startStack.Margin(Thickness{ 0, 4, 0, 0 });
-        leftColumn.Children().Append(startStack);
+        topSlot.Children().Append(startStack);
 
         m_startButton = Button();
-        m_startButton.Content(box_value(winrt::hstring(Tr(L"Start recording", L"Iniciar grabaci\u00f3n"))));
-        m_startButton.Height(48);
+        m_startButton.Height(56);
         m_startButton.HorizontalAlignment(HorizontalAlignment::Stretch);
+        m_startButton.Padding(Thickness{ 0, 0, 0, 0 });
+        m_startButton.CornerRadius(CornerRadius{ 16, 16, 16, 16 });
+        m_startButton.BorderThickness(Thickness{ 0, 0, 0, 0 });
         m_startButton.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
-        m_startButton.FontSize(15);
-        m_startButton.Background(Brush(139, 92, 246));
-        m_startButton.Foreground(Brush(18, 10, 34));
+        m_startButton.FontSize(16);
+
+        m_startGlyphRing = Border();
+        m_startGlyphRing.Width(13);
+        m_startGlyphRing.Height(13);
+        m_startGlyphRing.CornerRadius(CornerRadius{ 7, 7, 7, 7 });
+        m_startGlyphRing.Background(Brush(255, 255, 255));
+        m_startGlyphRing.VerticalAlignment(VerticalAlignment::Center);
+
+        m_startText = Label(Tr(L"Record video", L"Grabar v\u00eddeo"), 16, Brush(255, 255, 255));
+        m_startText.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+        m_startText.VerticalAlignment(VerticalAlignment::Center);
+
+        auto startContent = StackPanel();
+        startContent.Orientation(Orientation::Horizontal);
+        startContent.Spacing(10);
+        startContent.HorizontalAlignment(HorizontalAlignment::Center);
+        startContent.VerticalAlignment(VerticalAlignment::Center);
+        startContent.Children().Append(m_startGlyphRing);
+        startContent.Children().Append(m_startText);
+
+        m_startButton.Content(startContent);
         m_startButton.Click([this](auto const&, RoutedEventArgs const&) { ToggleRecording(); });
+        SetRecordButtonState(false, Tr(L"Record video", L"Grabar v\u00eddeo"));
         startStack.Children().Append(m_startButton);
 
-        m_statusText = Label(Tr(L"Ready", L"Listo"), 12.5, Brush(169, 156, 194));
+        m_statusText = Label(Tr(L"Ready", L"Listo"), 12, Brush(152, 152, 160));
+        m_statusText.HorizontalAlignment(HorizontalAlignment::Center);
         startStack.Children().Append(m_statusText);
-        leftColumn.Children().Append(transcribeSection.Box);
+        bottomSlot.Children().Append(Card(transcribeSection.Box));
+        bottomSlot.Children().Append(Card(outputSection.Box));
 
-        // Fixed design size + Viewbox: the whole menu is laid out once at
-        // 900 x 587 DIP and then scaled uniformly to the window, so text,
-        // controls and spacing always keep their proportions. The window is
-        // opened at the size computed in Show(), which lets the design render
-        // above 100 % on roomy screens.
-        root.Width(900);
-        auto viewbox = Viewbox();
-        viewbox.Stretch(Stretch::Uniform);
-        viewbox.StretchDirection(StretchDirection::Both);
-        viewbox.HorizontalAlignment(HorizontalAlignment::Center);
-        viewbox.VerticalAlignment(VerticalAlignment::Center);
-        viewbox.Child(root);
+        // Assemble the visible column in reading order: what is recorded, the
+        // record button, the settings, the audio, then save and transcription.
+        auto moveAll = [](StackPanel const& from, StackPanel const& to)
+        {
+            while (from.Children().Size() > 0)
+            {
+                auto child = from.Children().GetAt(0);
+                from.Children().RemoveAt(0);
+                to.Children().Append(child);
+            }
+        };
+        moveAll(topSlot, column);
+        moveAll(settingsSlot, column);
+        moveAll(bottomSlot, column);
 
-        // The Viewbox keeps the design aspect and leaves dark bands when the
-        // window aspect differs; frame it so those bands match the theme.
+        auto footer = Label(L"recrec " + Updater::CurrentVersion() + L"   \u00B7   Windows",
+            10.5, Brush(120, 120, 128));
+        footer.HorizontalAlignment(HorizontalAlignment::Center);
+        footer.Margin(Thickness{ 0, 10, 0, 0 });
+        Grid::SetRow(footer, 2);
+        root.Children().Append(footer);
+
+        // Responsive reflow: two-up rows become stacked rows when the column
+        // is narrow, so the same window works from a small window to a
+        // maximized screen without shrinking the text.
+        auto outputText = m_outputText;
+        auto compact = std::make_shared<bool>(false);
+        auto reflow = [compact, videoRow, resolutionStack, fpsStack, qualityRow,
+                       qualityStack, codecStack, switchList, hudLine,
+                       recordHudLine, webcamLine, askLine, transcribeRow,
+                       outputRow, outputText, change, open](bool narrow)
+        {
+            if (*compact == narrow)
+                return;
+            *compact = narrow;
+
+            auto layoutPair = [](Grid const& grid, FrameworkElement const& first,
+                                 FrameworkElement const& second, bool stack)
+            {
+                grid.ColumnDefinitions().Clear();
+                grid.RowDefinitions().Clear();
+                if (stack)
+                {
+                    grid.ColumnDefinitions().Append(
+                        Col(GridLength{ 1, GridUnitType::Star }));
+                    grid.RowDefinitions().Append(
+                        Row(GridLength{ 1, GridUnitType::Auto }));
+                    grid.RowDefinitions().Append(
+                        Row(GridLength{ 8, GridUnitType::Pixel }));
+                    grid.RowDefinitions().Append(
+                        Row(GridLength{ 1, GridUnitType::Auto }));
+                    Grid::SetColumn(first, 0);
+                    Grid::SetRow(first, 0);
+                    Grid::SetColumn(second, 0);
+                    Grid::SetRow(second, 2);
+                }
+                else
+                {
+                    grid.ColumnDefinitions().Append(
+                        Col(GridLength{ 1, GridUnitType::Star }));
+                    grid.ColumnDefinitions().Append(
+                        Col(GridLength{ 8, GridUnitType::Pixel }));
+                    grid.ColumnDefinitions().Append(
+                        Col(GridLength{ 1, GridUnitType::Star }));
+                    grid.RowDefinitions().Append(
+                        Row(GridLength{ 1, GridUnitType::Auto }));
+                    Grid::SetColumn(first, 0);
+                    Grid::SetRow(first, 0);
+                    Grid::SetColumn(second, 2);
+                    Grid::SetRow(second, 0);
+                }
+            };
+            layoutPair(videoRow, resolutionStack, fpsStack, narrow);
+            layoutPair(qualityRow, qualityStack, codecStack, narrow);
+
+            // Switches: two per row when there is room, one per row otherwise.
+            switchList.ColumnDefinitions().Clear();
+            switchList.RowDefinitions().Clear();
+            FrameworkElement switches[] = { hudLine, recordHudLine, webcamLine, askLine };
+            if (narrow)
+            {
+                switchList.ColumnDefinitions().Append(
+                    Col(GridLength{ 1, GridUnitType::Star }));
+                for (int i = 0; i < 4; ++i)
+                    switchList.RowDefinitions().Append(
+                        Row(GridLength{ 1, GridUnitType::Auto }));
+                for (int i = 0; i < 4; ++i)
+                {
+                    Grid::SetColumn(switches[i], 0);
+                    Grid::SetRow(switches[i], i);
+                }
+            }
+            else
+            {
+                switchList.ColumnDefinitions().Append(
+                    Col(GridLength{ 1, GridUnitType::Star }));
+                switchList.ColumnDefinitions().Append(
+                    Col(GridLength{ 16, GridUnitType::Pixel }));
+                switchList.ColumnDefinitions().Append(
+                    Col(GridLength{ 1, GridUnitType::Star }));
+                switchList.RowDefinitions().Append(
+                    Row(GridLength{ 1, GridUnitType::Auto }));
+                switchList.RowDefinitions().Append(
+                    Row(GridLength{ 1, GridUnitType::Auto }));
+                for (int i = 0; i < 4; ++i)
+                {
+                    Grid::SetColumn(switches[i], (i % 2) * 2);
+                    Grid::SetRow(switches[i], i / 2);
+                }
+            }
+
+            transcribeRow.Orientation(narrow
+                ? Orientation::Vertical : Orientation::Horizontal);
+
+            outputRow.ColumnDefinitions().Clear();
+            outputRow.RowDefinitions().Clear();
+            if (narrow)
+            {
+                outputRow.ColumnDefinitions().Append(
+                    Col(GridLength{ 1, GridUnitType::Star }));
+                outputRow.ColumnDefinitions().Append(
+                    Col(GridLength{ 1, GridUnitType::Star }));
+                outputRow.RowDefinitions().Append(
+                    Row(GridLength{ 1, GridUnitType::Auto }));
+                outputRow.RowDefinitions().Append(
+                    Row(GridLength{ 1, GridUnitType::Auto }));
+                Grid::SetColumn(outputText, 0);
+                Grid::SetColumnSpan(outputText, 2);
+                Grid::SetRow(outputText, 0);
+                Grid::SetColumn(change, 0);
+                Grid::SetColumnSpan(change, 1);
+                Grid::SetRow(change, 1);
+                change.Margin(Thickness{ 0, 8, 4, 0 });
+                Grid::SetColumn(open, 1);
+                Grid::SetRow(open, 1);
+                open.Margin(Thickness{ 4, 8, 0, 0 });
+            }
+            else
+            {
+                outputRow.ColumnDefinitions().Append(
+                    Col(GridLength{ 1, GridUnitType::Star }));
+                outputRow.ColumnDefinitions().Append(
+                    Col(GridLength{ 1, GridUnitType::Auto }));
+                outputRow.ColumnDefinitions().Append(
+                    Col(GridLength{ 1, GridUnitType::Auto }));
+                outputRow.RowDefinitions().Append(
+                    Row(GridLength{ 1, GridUnitType::Auto }));
+                Grid::SetColumn(outputText, 0);
+                Grid::SetColumnSpan(outputText, 1);
+                Grid::SetRow(outputText, 0);
+                Grid::SetColumn(change, 1);
+                Grid::SetColumnSpan(change, 1);
+                Grid::SetRow(change, 0);
+                change.Margin(Thickness{ 8, 0, 0, 0 });
+                Grid::SetColumn(open, 2);
+                Grid::SetRow(open, 0);
+                open.Margin(Thickness{ 8, 0, 0, 0 });
+            }
+        };
+        column.SizeChanged([reflow](auto const&, SizeChangedEventArgs const& args)
+        {
+            reflow(args.NewSize().Width < 470.0);
+        });
+
+        // Keep the dark theme outside the content margins too.
         auto frame = Grid();
-        frame.Background(Brush(15, 11, 24));
-        frame.Children().Append(viewbox);
+        frame.RequestedTheme(ElementTheme::Dark);
+        frame.Background(Brush(17, 17, 19));
+        frame.Children().Append(root);
         m_window.Content(frame);
 
         UpdateOutputLabel();
@@ -1886,6 +2288,10 @@ namespace recrec
         if (!m_previewCard || !m_previewPanel)
             return;
 
+        // Collapsed: the title row stays, the image is out of the layout.
+        if (m_previewCollapsed)
+            return;
+
         double aspect = 16.0 / 9.0;
         if (m_selected >= 0 && m_selected < static_cast<int>(m_sources.size()))
         {
@@ -1894,18 +2300,18 @@ namespace recrec
                 aspect = static_cast<double>(source.width) / source.height;
         }
 
-        // The card has 5 px of horizontal padding per side and 10 px of
-        // vertical padding per side. Sizing the card from its real width makes
-        // the panel exactly match the source aspect, so the live preview fills
-        // the section instead of showing black bars.
+        // The card has 5 px of horizontal padding per side; sizing the panel
+        // from that real width makes it match the source aspect, so the live
+        // preview fills the section instead of showing black bars. The card
+        // grows on its own to fit the title row and this panel.
         auto width = m_previewCard.ActualWidth();
         if (width <= 20)
             width = 438;
-        auto target = std::round((width - 10.0) / aspect + 20.0);
-        target = std::clamp(target, 160.0, 420.0);
-        auto current = m_previewCard.Height();
+        auto target = std::round((width - 10.0) / aspect);
+        target = std::clamp(target, 140.0, 400.0);
+        auto current = m_previewPanel.Height();
         if (std::isnan(current) || std::abs(current - target) > 1.0)
-            m_previewCard.Height(target);
+            m_previewPanel.Height(target);
     }
 
     void MainWindow::RefreshResolutionOptions()
@@ -2178,13 +2584,13 @@ namespace recrec
         auto sourceLabel = Label(
             Tr(L"Source: ", L"Fuente: ") + sourceName + L"  (" +
                 std::to_wstring(sourceWidth) + L" x " + std::to_wstring(sourceHeight) + L")",
-            11, Brush(241, 236, 250));
+            11, Brush(245, 245, 247));
         sourceLabel.TextWrapping(TextWrapping::Wrap);
         panel.Children().Append(sourceLabel);
 
         auto resolutionLabel = Label(
             Tr(L"Recording resolution", L"Resoluci\u00f3n de grabaci\u00f3n"),
-            11, Brush(169, 156, 194));
+            11, Brush(152, 152, 160));
         panel.Children().Append(resolutionLabel);
 
         auto resolution = ComboBox();
@@ -2205,7 +2611,7 @@ namespace recrec
         resolution.SelectedIndex(0);
         panel.Children().Append(resolution);
 
-        auto fpsLabel = Label(Tr(L"Frame rate", L"Fotogramas por segundo"), 12, Brush(169, 156, 194));
+        auto fpsLabel = Label(Tr(L"Frame rate", L"Fotogramas por segundo"), 12, Brush(152, 152, 160));
         panel.Children().Append(fpsLabel);
 
         auto fpsCombo = ComboBox();
@@ -2227,7 +2633,7 @@ namespace recrec
         fpsCombo.SelectedIndex(fpsSelected);
         panel.Children().Append(fpsCombo);
 
-        auto languageLabel = Label(Tr(L"Language", L"Idioma"), 12, Brush(169, 156, 194));
+        auto languageLabel = Label(Tr(L"Language", L"Idioma"), 12, Brush(152, 152, 160));
         panel.Children().Append(languageLabel);
 
         auto languageCombo = ComboBox();
@@ -2237,14 +2643,14 @@ namespace recrec
         languageCombo.SelectedIndex(m_settings->language == L"es" ? 1 : 0);
         panel.Children().Append(languageCombo);
 
-        auto folderLabel = Label(Tr(L"Save folder", L"Carpeta de guardado"), 12, Brush(169, 156, 194));
+        auto folderLabel = Label(Tr(L"Save folder", L"Carpeta de guardado"), 12, Brush(152, 152, 160));
         panel.Children().Append(folderLabel);
 
         auto folderRow = Grid();
         folderRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Star }));
         folderRow.ColumnDefinitions().Append(Col(GridLength{ 1, GridUnitType::Auto }));
 
-        auto folderText = Label(*pendingDir, 12, Brush(241, 236, 250));
+        auto folderText = Label(*pendingDir, 12, Brush(245, 245, 247));
         folderText.TextTrimming(TextTrimming::CharacterEllipsis);
         folderText.VerticalAlignment(VerticalAlignment::Center);
         folderRow.Children().Append(folderText);
@@ -2289,7 +2695,7 @@ namespace recrec
                L"Los videos usan siempre la resolución de la pantalla como lienzo; la "
                L"ventana, pestaña o región elegida se ajusta dentro. El nombre se pide "
                L"al detener la grabación. El idioma se aplica al reiniciar."),
-            10.5, Brush(169, 156, 194));
+            10.5, Brush(152, 152, 160));
         hint.TextWrapping(TextWrapping::Wrap);
         panel.Children().Append(hint);
 
@@ -2356,14 +2762,14 @@ namespace recrec
 
             auto add = [&](std::wstring const& text, double size, bool bold)
             {
-                auto block = Label(text, size, Brush(241, 236, 250));
+                auto block = Label(text, size, Brush(245, 245, 247));
                 block.TextWrapping(TextWrapping::Wrap);
                 if (bold)
                     block.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
                 panel.Children().Append(block);
             };
 
-            add(L"recrec native", 18, true);
+            add(L"recrec " + Updater::CurrentVersion(), 18, true);
 
             add(Tr(L"This PC", L"Este equipo"), 14, true);
             add(L"CPU: " + m_hardware.cpuName + L" (" +
@@ -2476,17 +2882,43 @@ namespace recrec
         m_pausedTotal = std::chrono::steady_clock::duration{};
         if (m_previewCard)
         {
-            m_previewCard.BorderBrush(Brush(139, 92, 246));
+            m_previewCard.BorderBrush(Brush(239, 68, 68));
             m_previewCard.BorderThickness(Thickness{ 2, 2, 2, 2 });
         }
         if (m_settings->showHud)
             ShowHud();
         m_previewMessage.Visibility(Visibility::Collapsed);
-        m_startButton.Content(box_value(winrt::hstring(Tr(L"Stop recording", L"Detener grabaci\u00f3n"))));
-        m_startButton.Background(Brush(248, 113, 113));
-        m_startButton.Foreground(Brush(255, 255, 255));
+        SetRecordButtonState(true, Tr(L"Stop recording", L"Detener grabaci\u00f3n"));
         m_timer.Start();
         SetStatus(Tr(L"Recording  00:00", L"Grabando  00:00"), true);
+    }
+
+    void MainWindow::SetRecordButtonState(bool recording, std::wstring const& label)
+    {
+        if (!m_startButton)
+            return;
+
+        auto base = recording ? Brush(220, 38, 38) : Brush(34, 197, 94);
+        auto hover = recording ? Brush(239, 68, 68) : Brush(45, 212, 105);
+        auto pressed = recording ? Brush(185, 28, 28) : Brush(25, 168, 78);
+
+        auto accessibleName = recording
+            ? label
+            : Tr(L"Start recording", L"Iniciar grabaci\u00f3n");
+        winrt::Microsoft::UI::Xaml::Automation::AutomationProperties::SetName(
+            m_startButton, winrt::hstring(accessibleName));
+        m_startButton.Background(base);
+        m_startButton.Resources().Insert(box_value(L"ButtonBackgroundPointerOver"), hover);
+        m_startButton.Resources().Insert(box_value(L"ButtonBackgroundPressed"), pressed);
+        m_startButton.Foreground(Brush(255, 255, 255));
+        if (m_startText)
+            m_startText.Text(winrt::hstring(label));
+        if (m_startGlyphRing)
+        {
+            auto radius = recording ? 2.0 : 6.5;
+            m_startGlyphRing.CornerRadius(CornerRadius{ radius, radius, radius, radius });
+            m_startGlyphRing.Background(Brush(255, 255, 255));
+        }
     }
 
     void MainWindow::OnRecordingTick()
@@ -2532,7 +2964,7 @@ namespace recrec
                 std::to_wstring(m_controller->FramesWritten()) +
                 Tr(L" saved). Audio keeps recording; stop to keep what is captured.",
                     L" guardados). El audio sigue grabando; detén para conservarlo."));
-            m_statusText.Foreground(Brush(251, 191, 36));
+            m_statusText.Foreground(Brush(250, 204, 21));
             return;
         }
 
@@ -2562,10 +2994,7 @@ namespace recrec
         m_countdownActive = true;
         m_countdownText.Text(winrt::hstring(std::to_wstring(m_countdownRemaining)));
         m_countdownText.Visibility(Visibility::Visible);
-        m_startButton.Content(box_value(winrt::hstring(
-            Tr(L"Cancel", L"Cancelar"))));
-        m_startButton.Background(Brush(248, 113, 113));
-        m_startButton.Foreground(Brush(255, 255, 255));
+        SetRecordButtonState(true, Tr(L"Cancel", L"Cancelar"));
         SetStatus(Tr(L"Starting in ", L"Empieza en ") +
             std::to_wstring(m_countdownRemaining) + L"...");
         m_countdownTimer.Start();
@@ -2596,10 +3025,7 @@ namespace recrec
         m_countdownTimer.Stop();
         m_countdownActive = false;
         m_countdownText.Visibility(Visibility::Collapsed);
-        m_startButton.Content(box_value(winrt::hstring(
-            Tr(L"Start recording", L"Iniciar grabaci\u00f3n"))));
-        m_startButton.Background(Brush(139, 92, 246));
-        m_startButton.Foreground(Brush(18, 10, 34));
+        SetRecordButtonState(false, Tr(L"Record video", L"Grabar v\u00eddeo"));
         SetStatus(Tr(L"Ready", L"Listo"));
     }
 
@@ -2927,15 +3353,12 @@ namespace recrec
             m_controller->SetPaused(false);
         if (m_previewCard)
         {
-            m_previewCard.BorderBrush(Brush(50, 39, 70));
+            m_previewCard.BorderBrush(Brush(41, 41, 46));
             m_previewCard.BorderThickness(Thickness{ 1, 1, 1, 1 });
         }
         m_recording = false;
         m_timer.Stop();
-        m_startButton.Content(box_value(winrt::hstring(
-            Tr(L"Start recording", L"Iniciar grabaci\u00f3n"))));
-        m_startButton.Background(Brush(139, 92, 246));
-        m_startButton.Foreground(Brush(18, 10, 34));
+        SetRecordButtonState(false, Tr(L"Record video", L"Grabar v\u00eddeo"));
 
         // Where the file ends up. With "ask for a name" the picker runs now,
         // on the UI thread, before any blocking work starts.
@@ -3166,7 +3589,7 @@ namespace recrec
                 Tr(L"recrec ", L"recrec ") + manifest.version +
                     Tr(L" is available. You have ", L" esta disponible. Tienes ") +
                     Updater::CurrentVersion() + L".",
-                12, Brush(241, 236, 250));
+                12, Brush(245, 245, 247));
             summary.TextWrapping(TextWrapping::Wrap);
             panel.Children().Append(summary);
 
@@ -3175,14 +3598,14 @@ namespace recrec
                 auto hint = Label(
                     Tr(L"recrec checks for updates at startup and every 24 hours.",
                        L"recrec busca actualizaciones al iniciar y cada 24 horas."),
-                    11, Brush(169, 156, 194));
+                    11, Brush(152, 152, 160));
                 hint.TextWrapping(TextWrapping::Wrap);
                 panel.Children().Append(hint);
             }
 
             if (!manifest.notes.empty())
             {
-                auto notes = Label(manifest.notes, 12, Brush(169, 156, 194));
+                auto notes = Label(manifest.notes, 12, Brush(152, 152, 160));
                 notes.TextWrapping(TextWrapping::Wrap);
                 panel.Children().Append(notes);
             }
@@ -3278,6 +3701,6 @@ namespace recrec
     void MainWindow::SetStatus(std::wstring const& text, bool recording)
     {
         m_statusText.Text(winrt::hstring(text));
-        m_statusText.Foreground(recording ? Brush(248, 113, 113) : Brush(169, 156, 194));
+        m_statusText.Foreground(recording ? Brush(239, 68, 68) : Brush(152, 152, 160));
     }
 }

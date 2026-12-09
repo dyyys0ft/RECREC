@@ -266,7 +266,7 @@ namespace recrec
         auto hint = Tr(L"Camera covered", L"Camara tapada");
 
         SetBkMode(m_memoryDc, TRANSPARENT);
-        SetTextColor(m_memoryDc, RGB(241, 236, 250));
+        SetTextColor(m_memoryDc, RGB(245, 245, 247));
         auto titleFont = CreateFontW(
             -15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -283,7 +283,7 @@ namespace recrec
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
             ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         auto oldHintFont = SelectObject(m_memoryDc, hintFont);
-        SetTextColor(m_memoryDc, RGB(169, 156, 194));
+        SetTextColor(m_memoryDc, RGB(152, 152, 160));
         RECT hintRect{ 0, radius + 2, m_size, radius + 22 };
         DrawTextW(m_memoryDc, hint.c_str(), -1, &hintRect,
             DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);

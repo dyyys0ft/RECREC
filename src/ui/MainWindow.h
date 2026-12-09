@@ -46,6 +46,7 @@ namespace recrec
         std::wstring RecommendationReason() const;
         void StartCountdown();
         void CancelCountdown();
+        void SetRecordButtonState(bool recording, std::wstring const& label);
         void OnCountdownTick();
         void ShowHud();
         void HideHud();
@@ -97,6 +98,7 @@ namespace recrec
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_previewMessage{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_sourceLabel{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_busyText{ nullptr };
+        bool m_previewCollapsed = false;
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_busyIcon{ nullptr };
         winrt::Microsoft::UI::Xaml::DispatcherTimer m_busyTimer{ nullptr };
         winrt::Microsoft::UI::Xaml::DispatcherTimer m_updateTimer{ nullptr };
@@ -106,7 +108,7 @@ namespace recrec
         winrt::Microsoft::UI::Xaml::Controls::Border m_previewCard{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_countdownText{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::SwapChainPanel m_previewPanel{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::CheckBox m_microphoneBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_microphoneBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::ComboBox m_micBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::ComboBox m_systemGainBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::ComboBox m_resolutionBox{ nullptr };
@@ -123,15 +125,18 @@ namespace recrec
         bool m_transcriptionReady = false;
         winrt::Microsoft::UI::Xaml::Controls::Slider m_countdownCustom{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_countdownValue{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::CheckBox m_showHudBox{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::CheckBox m_webcamBox{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::CheckBox m_recordHudBox{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::CheckBox m_askNameBox{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::CheckBox m_checkUpdatesBox{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::CheckBox m_systemAudioBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_showHudBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_webcamBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_recordHudBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_askNameBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_checkUpdatesBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_systemAudioBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_outputText{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_statusText{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Button m_startButton{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_startText{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Border m_startGlyphRing{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Border m_startGlyphSquare{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Button m_regionButton{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Button m_updateButton{ nullptr };
 

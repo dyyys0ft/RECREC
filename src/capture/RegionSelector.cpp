@@ -12,8 +12,8 @@ namespace recrec
     {
         constexpr wchar_t kDimmerClass[] = L"RecrecRegionDimmer";
         constexpr wchar_t kFrameClass[] = L"RecrecRegionFrame";
-        constexpr COLORREF kAccent = RGB(139, 92, 246);
-        constexpr COLORREF kPlate = RGB(18, 13, 30);
+        constexpr COLORREF kAccent = RGB(61, 220, 90);
+        constexpr COLORREF kPlate = RGB(27, 27, 30);
 
         struct State
         {
@@ -138,8 +138,8 @@ namespace recrec
             SIZE hintSize{};
             GetTextExtentPoint32W(dc, hint.c_str(), static_cast<int>(hint.size()), &hintSize);
             RECT hintPlate{ 20, 18, 20 + hintSize.cx + 28, 18 + hintSize.cy + 16 };
-            FillRounded(dc, hintPlate, 10, kPlate, RGB(70, 54, 96));
-            SetTextColor(dc, RGB(241, 236, 250));
+            FillRounded(dc, hintPlate, 10, kPlate, RGB(55, 55, 62));
+            SetTextColor(dc, RGB(245, 245, 247));
             DrawTextW(dc, hint.c_str(), -1, &hintPlate,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             SelectObject(dc, oldFont);
@@ -183,7 +183,7 @@ namespace recrec
                     plate.bottom = sel.bottom - 4;
 
                 FillRounded(dc, plate, 8, kPlate, kAccent);
-                SetTextColor(dc, RGB(241, 236, 250));
+                SetTextColor(dc, RGB(245, 245, 247));
                 DrawTextW(dc, label.c_str(), -1, &plate,
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                 SelectObject(dc, oldLabelFont);
