@@ -27,7 +27,7 @@ namespace
         return out;
     }
 
-    bool Sha256Hex(std::string const& input, std::string& hex)
+    bool Sha256HexInto(std::string const& input, std::string& hex)
     {
         BCRYPT_ALG_HANDLE algorithm = nullptr;
         BCRYPT_HASH_HANDLE hash = nullptr;
@@ -93,7 +93,7 @@ namespace recrec
         auto secret = Hex(secretBytes);
 
         std::string hash;
-        if (!Sha256Hex(salt + passwordNarrow, hash))
+        if (!Sha256HexInto(salt + passwordNarrow, hash))
         {
             result.error = L"No se pudo calcular el hash de la contraseña";
             return result;
@@ -105,5 +105,23 @@ namespace recrec
             "\",\"sessionSecret\":\"" + secret + "\"}";
         result.ok = true;
         return result;
+    }
+
+    std::string RandomHex(size_t bytes)
+    {
+        if (bytes == 0)
+            return {};
+        std::vector<unsigned char> data(bytes);
+        if (!RandomBytes(data.data(), data.size()))
+            return {};
+        return Hex(data);
+    }
+
+    std::string Sha256Hex(std::string const& input)
+    {
+        std::string hex;
+        if (!Sha256HexInto(input, hex))
+            return {};
+        return hex;
     }
 }

@@ -17,6 +17,10 @@ the existing projects so nothing is overwritten.
 </p>
 
 <p align="center">
+  <img src="docs/screenshots/recrec-setup.png" alt="Automatic Cloudflare admin site setup" width="620">
+</p>
+
+<p align="center">
   <img src="docs/screenshots/recrec-admin.png" alt="RECREC video admin panel" width="900">
 </p>
 
@@ -68,10 +72,17 @@ lists every upload with its date and size, share counters, and the disabled
 and deleted videos. It also serves the links, so disabling or deleting a video
 really blocks it. A storage bar at the top compares the used space with the
 10 GB included in the R2 Free plan (extra storage at $0.015/GB-month). Each
-active video has a **Play** button that opens its watch page in a new tab. The
-first time you press **Open admin panel**, RECREC generates a random password,
-stores its hash in R2 and shows it in the app; no Cloudflare secrets are
-required. The Worker and deployment steps live in
+active video has a **Play** button that opens its watch page in a new tab.
+
+For a new Cloudflare account, **CLOUD -> Create admin site automatically**
+does the whole setup: it creates the R2 bucket, deploys the admin panel to
+Pages, connects the bucket, generates the admin password and fills the app
+settings. The only manual step is creating a one-time API token with the
+prefilled permissions (the dialog opens the Cloudflare form). The token is
+used only during setup; RECREC keeps the derived R2 credentials. The first
+time you press **Open admin panel**, RECREC shows the generated password and
+stores its hash in R2; no Cloudflare secrets are required. The manual Worker
+and deployment steps live in
 [`cloud/admin-worker`](cloud/admin-worker/README.md).
 
 Every recording link opens a branded **watch page** (`recrec`) with an HTML5

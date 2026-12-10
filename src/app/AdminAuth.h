@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 
 namespace recrec
@@ -16,4 +17,8 @@ namespace recrec
     };
 
     AdminAuthFile GenerateAdminAuth();
+
+    // Helpers shared with the Cloudflare setup (lowercase hex).
+    std::string RandomHex(size_t bytes);
+    std::string Sha256Hex(std::string const& input);
 }

@@ -6,8 +6,10 @@
 #include "app/RecordingController.h"
 #include "app/Localization.h"
 #include "app/AdminAuth.h"
+#include "app/CloudflareSetup.h"
 #include "net/R2Uploader.h"
 #include "ui/CloudSettingsDialog.h"
+#include "ui/CloudflareSetupDialog.h"
 #include "app/Transcriber.h"
 #include "audio/WasapiCapture.h"
 #include "capture/WgcCapture.h"
@@ -1794,6 +1796,18 @@ namespace recrec
         m_cloudStatusText.TextWrapping(TextWrapping::Wrap);
         cloudPanel.Children().Append(m_cloudStatusText);
 
+        m_createCloudButton = FlatButton(
+            Tr(L"Create admin site automatically",
+                L"Crear panel de administración automáticamente"));
+        m_createCloudButton.HorizontalAlignment(HorizontalAlignment::Stretch);
+        m_createCloudButton.Background(Brush(34, 197, 94));
+        m_createCloudButton.Foreground(Brush(8, 19, 12));
+        m_createCloudButton.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            CreateCloudSite();
+        });
+        cloudPanel.Children().Append(m_createCloudButton);
+
         auto configureButton = FlatButton(
             Tr(L"Configure connection...", L"Configurar conexión..."));
         configureButton.HorizontalAlignment(HorizontalAlignment::Stretch);
@@ -1884,6 +1898,63 @@ namespace recrec
         footer.Margin(Thickness{ 0, 10, 0, 0 });
         Grid::SetRow(footer, 2);
         root.Children().Append(footer);
+
+        // Non-blocking notice shown when an upload takes more than a couple
+        // of seconds. It floats over the bottom of the content column.
+        m_uploadBanner = Border();
+        m_uploadBanner.Background(Brush(27, 27, 30, 248));
+        m_uploadBanner.BorderBrush(Brush(61, 220, 90, 170));
+        m_uploadBanner.BorderThickness(Thickness{ 1, 1, 1, 1 });
+        m_uploadBanner.CornerRadius(CornerRadius{ 14, 14, 14, 14 });
+        m_uploadBanner.Padding(Thickness{ 16, 11, 18, 11 });
+        m_uploadBanner.Visibility(Visibility::Collapsed);
+        m_uploadBanner.IsHitTestVisible(false);
+        m_uploadBanner.HorizontalAlignment(HorizontalAlignment::Center);
+        m_uploadBanner.VerticalAlignment(VerticalAlignment::Bottom);
+        m_uploadBanner.Margin(Thickness{ 0, 0, 0, 18 });
+        auto uploadRow = StackPanel();
+        uploadRow.Orientation(Orientation::Horizontal);
+        uploadRow.Spacing(12);
+        m_uploadSpinner = Label(L"|", 18, Brush(61, 220, 90));
+        m_uploadSpinner.FontFamily(FontFamily(L"Consolas"));
+        m_uploadSpinner.Width(24);
+        m_uploadSpinner.TextAlignment(TextAlignment::Center);
+        m_uploadSpinner.VerticalAlignment(VerticalAlignment::Center);
+        uploadRow.Children().Append(m_uploadSpinner);
+        auto uploadText = StackPanel();
+        uploadText.Spacing(2);
+        m_uploadBannerText = Label(Tr(
+            L"Video is uploading, wait a bit please!",
+            L"El vídeo se está subiendo, espera un momento, por favor."),
+            12.5, Brush(245, 245, 247));
+        m_uploadBannerText.FontWeight(
+            winrt::Windows::UI::Text::FontWeights::SemiBold());
+        uploadText.Children().Append(m_uploadBannerText);
+        m_uploadBannerDetail = Label(L"", 10.5, Brush(152, 152, 160));
+        uploadText.Children().Append(m_uploadBannerDetail);
+        auto progressTrack = Border();
+        progressTrack.Width(300);
+        progressTrack.Height(6);
+        progressTrack.CornerRadius(CornerRadius{ 3, 3, 3, 3 });
+        progressTrack.Background(Brush(41, 41, 46));
+        progressTrack.HorizontalAlignment(HorizontalAlignment::Left);
+        m_uploadProgressFill = Border();
+        m_uploadProgressFill.Width(0);
+        m_uploadProgressFill.Height(6);
+        m_uploadProgressFill.CornerRadius(CornerRadius{ 3, 3, 3, 3 });
+        m_uploadProgressFill.Background(Brush(61, 220, 90));
+        m_uploadProgressFill.HorizontalAlignment(HorizontalAlignment::Left);
+        auto progressGrid = Grid();
+        progressGrid.Width(300);
+        progressGrid.Height(6);
+        progressGrid.Margin(Thickness{ 0, 5, 0, 0 });
+        progressGrid.Children().Append(progressTrack);
+        progressGrid.Children().Append(m_uploadProgressFill);
+        uploadText.Children().Append(progressGrid);
+        uploadRow.Children().Append(uploadText);
+        m_uploadBanner.Child(uploadRow);
+        Grid::SetRow(m_uploadBanner, 1);
+        root.Children().Append(m_uploadBanner);
 
         // Responsive reflow: two-up rows become stacked rows when the column
         // is narrow, so the same window works from a small window to a
@@ -2056,6 +2127,8 @@ namespace recrec
         if (m_adminPanelButton)
             m_adminPanelButton.IsEnabled(
                 !m_settings->cloudPublicBase.empty() && !m_adminAuthBusy);
+        if (m_createCloudButton)
+            m_createCloudButton.IsEnabled(!m_cloudSetupBusy);
 
         if (!m_settings->cloudEnabled)
             m_cloudStatusText.Text(winrt::hstring(Tr(L"Off", L"Desactivado")));
@@ -2076,6 +2149,112 @@ namespace recrec
         CopyTextToClipboard(m_lastCloudLink);
         SetStatus(Tr(L"Link copied to the clipboard",
             L"Enlace copiado al portapapeles"));
+    }
+
+    void MainWindow::CreateCloudSite()
+    {
+        if (m_cloudSetupBusy)
+            return;
+        if (m_recording)
+        {
+            SetStatus(Tr(L"Stop recording before creating the admin site",
+                L"Detén la grabación antes de crear el panel"));
+            return;
+        }
+
+        if (!m_settings->cloudPublicBase.empty())
+        {
+            auto message = Tr(L"This creates a new R2 bucket and admin site, and replaces the current cloud configuration. Continue?",
+                L"Esto crea un bucket de R2 y un panel nuevos, y reemplaza la configuración actual. ¿Continuar?");
+            auto title = Tr(L"Create admin site", L"Crear panel");
+            auto choice = MessageBoxW(FindAppWindow(), message.c_str(),
+                title.c_str(), MB_YESNO | MB_ICONQUESTION);
+            if (choice != IDYES)
+                return;
+        }
+
+        CloudflareSetupDialogResult dialog;
+        if (!ShowCloudflareSetupDialog(FindAppWindow(), dialog) ||
+            dialog.apiToken.empty())
+            return;
+
+        m_cloudSetupBusy = true;
+        if (m_createCloudButton)
+            m_createCloudButton.IsEnabled(false);
+        ShowBusy(Tr(L"Creating your admin site...",
+            L"Creando tu panel de administración..."));
+        SetStatus(Tr(L"Creating the Cloudflare admin site",
+            L"Creando el panel en Cloudflare"));
+
+        std::thread([this, token = dialog.apiToken]
+        {
+            auto result = RunCloudflareSetup(token,
+                [this](std::wstring const& step)
+                {
+                    m_window.DispatcherQueue().TryEnqueue([this, step]
+                    {
+                        if (!m_shuttingDown)
+                            ShowBusy(step);
+                    });
+                });
+
+            m_window.DispatcherQueue().TryEnqueue([this, result]
+            {
+                m_cloudSetupBusy = false;
+                if (m_shuttingDown)
+                    return;
+
+                HideBusy();
+                if (m_createCloudButton)
+                    m_createCloudButton.IsEnabled(true);
+
+                if (!result.ok)
+                {
+                    SetStatus(Tr(L"Cloudflare setup failed",
+                        L"Error al crear el panel"));
+                    Log(L"Cloudflare setup: " + result.error);
+                    ShowCloudflareSetupError(result.error);
+                    return;
+                }
+
+                m_settings->cloudEndpoint = result.endpoint;
+                m_settings->cloudBucket = result.bucket;
+                m_settings->cloudAccessKey = result.accessKey;
+                m_settings->cloudSecretKey = result.secretKey;
+                m_settings->cloudPublicBase = result.publicBase;
+                m_settings->cloudPrefix = L"recrec";
+                m_settings->cloudEnabled = true;
+                m_settings->cloudAdminPassword = result.adminPassword;
+                m_settings->Save();
+
+                SyncSettingsControls();
+                RefreshCloudStatus();
+                SetStatus(Tr(L"Admin site created: ",
+                    L"Panel creado: ") + result.publicBase);
+                Log(L"Cloudflare setup: " + result.publicBase);
+                ShowAdminPasswordDialog();
+            });
+        }).detach();
+    }
+
+    winrt::fire_and_forget MainWindow::ShowCloudflareSetupError(
+        std::wstring error)
+    {
+        auto dialog = ContentDialog();
+        dialog.XamlRoot(m_window.Content().XamlRoot());
+        dialog.Title(box_value(winrt::hstring(
+            Tr(L"Cloudflare setup", L"Configuración de Cloudflare"))));
+        dialog.CloseButtonText(winrt::hstring(Tr(L"Close", L"Cerrar")));
+
+        auto panel = StackPanel();
+        panel.Spacing(8);
+        panel.Width(440);
+        auto text = Label(error, 12, Brush(245, 245, 247));
+        text.TextWrapping(TextWrapping::Wrap);
+        text.IsTextSelectionEnabled(true);
+        panel.Children().Append(text);
+        dialog.Content(panel);
+        co_await dialog.ShowAsync();
     }
 
     void MainWindow::OpenAdminPanel()
@@ -2284,17 +2463,82 @@ namespace recrec
             UploadNextCloudFile();
     }
 
+    void MainWindow::ScheduleUploadBanner()
+    {
+        if (!m_uploadBanner)
+            return;
+        if (!m_uploadBannerTimer)
+        {
+            m_uploadBannerTimer = DispatcherTimer();
+            m_uploadBannerTimer.Interval(std::chrono::seconds(2));
+            m_uploadBannerTimer.Tick([this](auto const&, auto const&)
+            {
+                m_uploadBannerTimer.Stop();
+                if (m_uploading)
+                    ShowUploadBanner();
+            });
+        }
+        m_uploadBannerTimer.Stop();
+        m_uploadBannerTimer.Start();
+    }
+
+    void MainWindow::ShowUploadBanner()
+    {
+        if (!m_uploadBanner)
+            return;
+        if (m_uploadBannerDetail)
+            m_uploadBannerDetail.Text(winrt::hstring(
+                Tr(L"Starting...", L"Iniciando...")));
+        if (m_uploadProgressFill)
+            m_uploadProgressFill.Width(0);
+        if (!m_uploadSpinTimer)
+        {
+            m_uploadSpinTimer = DispatcherTimer();
+            m_uploadSpinTimer.Interval(std::chrono::milliseconds(90));
+            m_uploadSpinTimer.Tick([this](auto const&, auto const&)
+            {
+                static wchar_t const* frames[] = { L"|", L"/", L"-", L"\\" };
+                if (m_uploadSpinner)
+                {
+                    m_uploadSpinner.Text(
+                        winrt::hstring(frames[m_uploadSpinIndex % 4]));
+                    m_uploadSpinIndex = (m_uploadSpinIndex + 1) % 4;
+                }
+            });
+        }
+        m_uploadSpinTimer.Start();
+        m_uploadBanner.Visibility(Visibility::Visible);
+    }
+
+    void MainWindow::HideUploadBanner()
+    {
+        if (m_uploadBannerTimer)
+            m_uploadBannerTimer.Stop();
+        if (!m_uploadBanner)
+            return;
+        m_uploadBanner.Visibility(Visibility::Collapsed);
+        if (m_uploadSpinTimer)
+            m_uploadSpinTimer.Stop();
+        if (m_uploadProgressFill)
+            m_uploadProgressFill.Width(0);
+    }
+
     void MainWindow::UploadNextCloudFile()
     {
+
         if (m_uploadQueue.empty())
         {
             m_uploading = false;
+            HideUploadBanner();
             return;
         }
 
         m_uploading = true;
         auto path = m_uploadQueue.front();
         m_uploadQueue.pop_front();
+        if (m_uploadBanner &&
+            m_uploadBanner.Visibility() != Visibility::Visible)
+            ScheduleUploadBanner();
 
         CloudConfig config{
             m_settings->cloudEndpoint,
@@ -2318,6 +2562,16 @@ namespace recrec
                 {
                     SetStatus(Tr(L"Uploading video", L"Subiendo vídeo") + L" " +
                         std::to_wstring(percent) + L"%");
+                    if (m_uploadBanner &&
+                        m_uploadBanner.Visibility() == Visibility::Visible &&
+                        m_uploadBannerDetail)
+                        m_uploadBannerDetail.Text(winrt::hstring(
+                            std::to_wstring(percent) + L"%"));
+                    if (m_uploadBanner &&
+                        m_uploadBanner.Visibility() == Visibility::Visible &&
+                        m_uploadProgressFill)
+                        m_uploadProgressFill.Width(
+                            3.0 * (percent < 0 ? 0 : percent));
                 });
             });
 
@@ -2350,6 +2604,8 @@ namespace recrec
                     Log(L"Cloud: upload failed: " + result.error);
                 }
 
+                if (m_uploadQueue.empty())
+                    HideUploadBanner();
                 UploadNextCloudFile();
             });
         }).detach();

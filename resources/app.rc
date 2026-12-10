@@ -1,6 +1,8 @@
 #include "../src/app/Version.h"
+#include "resource.h"
 
 IDI_ICON1 ICON "../assets/recrec.ico"
+IDR_ADMIN_WORKER RCDATA "../cloud/admin-worker/worker.js"
 
 1 VERSIONINFO
 FILEVERSION RECREC_VERSION_MAJOR,RECREC_VERSION_MINOR,RECREC_VERSION_PATCH,0

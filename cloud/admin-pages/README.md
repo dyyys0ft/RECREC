@@ -9,6 +9,11 @@ Clean public URL for the RECREC admin panel and watch pages:
 The Pages project is named `recrec` and is independent from the account
 workers.dev subdomain (which is shared with other projects).
 
+New users can skip the manual steps: in RECREC, **CLOUD -> Create admin site
+automatically** creates the R2 bucket, deploys the panel to Pages, connects
+the bucket and generates the password. This folder documents the manual
+deployment for advanced setups.
+
 ## How it works
 
 - `functions/[[path]].js` forwards every request to the Worker code in

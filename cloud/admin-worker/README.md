@@ -1,7 +1,14 @@
-# RECREC admin panel (Cloudflare Worker)
+# RECREC admin panel (Cloudflare Worker / Pages)
 
 Web panel for the videos stored in the R2 bucket: upload date, size, whether a
-link was shared, disabled videos and deleted videos. It also serves the video
+link was shared, disabled videos and deleted videos.
+
+The easiest setup is inside RECREC: **CLOUD -> Create admin site
+automatically**. It creates the R2 bucket, deploys this panel to Cloudflare
+Pages, connects the bucket, generates the admin password and fills the app
+settings. The only manual step is creating a one-time API token with the
+prefilled permissions; the dialog opens the Cloudflare form. The rest of this
+file documents the manual deployment for advanced setups. It also serves the video
 links through the Worker, so **Disable** and **Delete** really block the link
 (410) instead of only changing a label.
 

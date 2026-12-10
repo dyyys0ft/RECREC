@@ -39,11 +39,13 @@ set(RECREC_SOURCES
     src/app/Updater.cpp
     src/app/Settings.cpp
     src/app/AdminAuth.cpp
+    src/app/CloudflareSetup.cpp
     src/app/Transcriber.cpp
     src/app/Localization.cpp
     src/app/HardwareInfo.cpp
     src/net/R2Uploader.cpp
     src/ui/CloudSettingsDialog.cpp
+    src/ui/CloudflareSetupDialog.cpp
     src/util/Log.cpp
     src/ui/MainWindow.cpp
     src/ui/HudWindow.cpp
@@ -66,6 +68,7 @@ add_executable(recrec WIN32 ${RECREC_SOURCES} app.manifest)
 
 target_include_directories(recrec PRIVATE
     "${CMAKE_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/resources"
     "${GENERATED}"
     "${WASDK}/include"
 )

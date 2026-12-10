@@ -53,6 +53,10 @@ namespace recrec
         void RefreshCloudStatus();
         void CopyLastCloudLink();
         void OpenAdminPanel();
+        void ScheduleUploadBanner();
+        void ShowUploadBanner();
+        void HideUploadBanner();
+        void CreateCloudSite();
         void OnCountdownTick();
         void ShowHud();
         void HideHud();
@@ -79,6 +83,7 @@ namespace recrec
         winrt::fire_and_forget ShowSettings();
         winrt::fire_and_forget ShowInfo();
         winrt::fire_and_forget ShowAdminPasswordDialog();
+        winrt::fire_and_forget ShowCloudflareSetupError(std::wstring error);
         void CheckForUpdates(bool manual = true);
         void ScheduleUpdateChecks();
         winrt::fire_and_forget ShowUpdateAvailable(
@@ -112,7 +117,17 @@ namespace recrec
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_cloudStatusText{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Button m_cloudCopyButton{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Button m_adminPanelButton{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_createCloudButton{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Border m_uploadBanner{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_uploadSpinner{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_uploadBannerText{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_uploadBannerDetail{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Border m_uploadProgressFill{ nullptr };
+        winrt::Microsoft::UI::Xaml::DispatcherTimer m_uploadSpinTimer{ nullptr };
+        int m_uploadSpinIndex = 0;
+        winrt::Microsoft::UI::Xaml::DispatcherTimer m_uploadBannerTimer{ nullptr };
         bool m_adminAuthBusy = false;
+        bool m_cloudSetupBusy = false;
         std::wstring m_lastCloudLink;
         bool m_uploading = false;
         std::deque<std::wstring> m_uploadQueue;
