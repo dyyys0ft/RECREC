@@ -1,0 +1,12 @@
+name = "recrec-admin"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# R2 bucket that holds the recordings.
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "recrec"
+
+# Set the two secrets from the dashboard or with:
+#   npx wrangler secret put ADMIN_PASSWORD
+#   npx wrangler secret put SESSION_SECRET
