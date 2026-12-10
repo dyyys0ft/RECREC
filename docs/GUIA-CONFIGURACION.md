@@ -1,0 +1,303 @@
+# Guía de configuración de RECREC (Cloudflare + Hex)
+
+Esta guía es para alguien que descarga RECREC desde GitHub, lo instala y
+todavía no tiene Cloudflare configurado. Al terminar tendrás:
+
+- Tus grabaciones subidas automáticamente a **Cloudflare R2**.
+- Un **panel de administración** con contraseña para ver, compartir, desactivar
+  o borrar vídeos.
+- Un **visor web** con contador de visitas, botón para copiar el enlace y la
+  transcripción con tiempos por palabra.
+- Transcripción local con **Hex** (sin subir el audio a ningún servidor).
+
+Hay dos caminos:
+
+1. **Automático (recomendado)**: la app crea el bucket, el panel y la contraseña
+   con un token de Cloudflare que pegas una vez.
+2. **Manual (avanzado)**: creas el bucket, el token S3 y el panel tú mismo.
+
+---
+
+## 1. Instalar RECREC
+
+1. Descarga el instalador desde
+   <https://github.com/dyyys0ft/RECREC/releases/latest>.
+2. Ejecuta `recrec-setup-<versión>.exe` y sigue el asistente.
+3. Abre RECREC. La app se instala por usuario, no necesita administrador.
+
+> **Nota:** el instalador ya no incluye Whisper. La transcripción usa Hex, que
+> se instala aparte (paso 4).
+
+---
+
+## 2. Configuración automática de Cloudflare (recomendada)
+
+La app crea por ti el bucket de R2, el proyecto de Pages, la conexión entre
+ambos y la contraseña del panel. Solo necesitas un token de API de Cloudflare
+con permisos limitados.
+
+### Paso 1: abrir la sección CLOUD
+
+En RECREC, desplázate hasta **CLOUD** y pulsa
+**Create admin site automatically** (Crear panel de administración
+automáticamente).
+
+![Sección CLOUD con el botón de creación automática](screenshots/recrec-cloud.png)
+
+### Paso 2: crear el token de Cloudflare
+
+En el diálogo, pulsa **Create token...**. Se abrirá la página de Cloudflare con
+los permisos ya marcados:
+
+- **Workers R2 Storage: Edit**
+- **Cloudflare Pages: Edit**
+- **Account Settings: Read**
+
+![Diálogo de RECREC para crear el panel](screenshots/recrec-setup.png)
+
+En Cloudflare:
+
+1. Inicia sesión (si no lo has hecho).
+2. Elige tu cuenta.
+3. Comprueba que los permisos son los tres de arriba.
+4. Pulsa **Continue to summary** y luego **Create token**.
+5. Copia el token. **Solo se muestra una vez.**
+
+![Permisos del token en Cloudflare (documentación oficial)](screenshots/cloudflare-token-template.png)
+
+![Resumen del token en Cloudflare (documentación oficial)](screenshots/cloudflare-token-summary.png)
+
+![Token creado en Cloudflare (documentación oficial)](screenshots/cloudflare-token-complete.png)
+
+> Usa el enlace que abre la app. Ese enlace crea un **token de usuario**. Si
+> creas un token de cuenta, la app no podrá leer su ID y fallará con
+> “Could not read the token ID”.
+
+### Paso 3: pegar el token y crear todo
+
+1. Vuelve al diálogo de RECREC.
+2. Pega el token en **API token**.
+3. Pulsa **Create**.
+
+La app:
+
+- Crea un bucket R2 llamado `recrec-xxxxxx`.
+- Crea un proyecto de Pages llamado `recrec-xxxxxx.pages.dev`.
+- Conecta el bucket al panel.
+- Despliega el panel.
+- Genera una contraseña de administración y la sube a R2.
+- Rellena la configuración de CLOUD en la app.
+
+Al terminar verás el diálogo con la contraseña. Puedes copiarla y abrir el
+panel directamente.
+
+### Paso 4: guardar la contraseña
+
+La contraseña se guarda en los ajustes de RECREC y se muestra cada vez que
+pulsas **Open admin panel**. También puedes rotarla con **New password**.
+
+- Panel: `https://recrec-xxxxxx.pages.dev/admin`
+- Visor: `https://recrec-xxxxxx.pages.dev/<clave-del-vídeo>`
+
+![Panel de administración](screenshots/recrec-admin.png)
+
+### Paso 5: probar una grabación
+
+1. Graba algo con RECREC.
+2. Al terminar la subida, RECREC abre solo el visor en el navegador.
+3. En el visor, al lado del título, tienes **Copiar enlace**.
+4. En el panel verás el vídeo, sus visitas y los botones **Play**, **Share**,
+   **Copy link**, **Disable** y **Delete**.
+
+![Visor con transcripción, búsqueda y botones de copia](screenshots/recrec-watch.png)
+
+---
+
+## 3. Configuración manual de Cloudflare (avanzada)
+
+Si prefieres no dar a la app un token de API, puedes crear los recursos a mano.
+La app seguirá subiendo los vídeos y el panel funcionará igual.
+
+### 3.1 Crear la cuenta y el bucket
+
+1. Crea una cuenta en <https://dash.cloudflare.com/>. El plan gratuito de R2
+   incluye 10 GB de almacenamiento; el tráfico de salida es gratis.
+2. En el panel de Cloudflare, ve a **R2** → **Create bucket**.
+3. Nombre: `recrec` (minúsculas, sin espacios). Ubicación: automática.
+4. Crea el bucket. **No actives R2.dev public access**: el panel sirve los
+   vídeos a través de Cloudflare, no hace falta hacer público el bucket.
+
+### 3.2 Obtener el Account ID y el endpoint S3
+
+1. En **R2**, busca **Account details** y copia el **Account ID**.
+2. El endpoint S3 es:
+
+   ```text
+   https://<ACCOUNT_ID>.r2.cloudflarestorage.com
+   ```
+
+### 3.3 Crear las credenciales S3 (Access Key / Secret)
+
+1. En **R2**, pulsa **Manage R2 API Tokens** → **Create API Token**.
+2. Nombre: `recrec-app`.
+3. Permisos: **Object Read & Write**.
+4. Aplica el token solo al bucket `recrec`.
+5. Crea el token y copia:
+   - **Access Key ID**
+   - **Secret Access Key**
+
+Guárdalos: el secret no se vuelve a mostrar. No uses tu token de API de
+Cloudflare ni tu contraseña de la cuenta como credenciales S3.
+
+### 3.4 Desplegar el panel
+
+Elige **una** de las dos opciones.
+
+#### Opción A: Cloudflare Pages (URL limpia)
+
+1. En Cloudflare, ve a **Workers & Pages** → **Create** → **Pages**.
+2. Si usas Git, configura el proyecto con **Root directory** =
+   `cloud/admin-pages` y **Build output directory** = `public`. Si usas
+   Direct Upload, ejecuta Wrangler desde `cloud/admin-pages` (sube `public` y
+   `functions`).
+3. Si usas Wrangler:
+
+   ```powershell
+   cd cloud\admin-pages
+   npx wrangler pages deploy public --project-name recrec --branch main --force --commit-dirty=true
+   ```
+
+4. En el proyecto de Pages, ve a **Settings → Functions → R2 bucket
+   bindings** y añade:
+   - Variable name: `BUCKET`
+   - Bucket: `recrec`
+5. Vuelve a desplegar el proyecto para que el binding se aplique.
+6. La URL será `https://recrec.pages.dev` (o el nombre que hayas elegido).
+
+#### Opción B: Cloudflare Worker
+
+1. Crea un Worker llamado `recrec-admin`.
+2. Pega el contenido de `cloud/admin-worker/worker.js`.
+3. Añade el binding R2 `BUCKET` → `recrec`.
+4. Despliega con:
+
+   ```powershell
+   cd cloud\admin-worker
+   npx wrangler deploy
+   ```
+
+5. La URL será `https://recrec-admin.<tu-subdominio>.workers.dev`.
+
+> Si el panel devuelve un error 500 con
+> `Cannot read properties of undefined (reading 'get')`, falta el binding
+> `BUCKET`. Añádelo y vuelve a desplegar.
+
+### 3.5 Configurar RECREC
+
+1. En RECREC, abre **CLOUD → Configure connection...**.
+2. Rellena:
+
+   | Campo | Valor |
+   |---|---|
+   | Endpoint (S3) | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` |
+   | Bucket | `recrec` |
+   | Access Key ID | el de R2 |
+   | Secret Access Key | el de R2 |
+   | Public URL | `https://recrec.pages.dev` o la URL del Worker |
+   | Folder in the bucket | `recrec` |
+
+3. Pulsa **Save**. El estado debe decir **Ready**.
+
+![Diálogo de configuración de Cloudflare R2](screenshots/recrec-cloud-dialog.png)
+
+### 3.6 Crear la contraseña del panel
+
+1. Pulsa **Open admin panel**.
+2. La primera vez, RECREC genera una contraseña, sube `_admin/auth.json` al
+   bucket y la muestra.
+3. Copia la contraseña y entra en `https://tu-panel/admin`.
+4. Si la pierdes, pulsa **Open admin panel → New password** para rotarla.
+
+---
+
+## 4. Instalar Hex (transcripción local)
+
+Hex es el motor de voz local que usa RECREC. No sube el audio a ningún
+servidor.
+
+1. Entra en <https://anoma.ly/hex> y descarga el instalador de Windows x64.
+2. Instala Hex y ábrelo una vez. La primera vez descarga un modelo de voz
+   (Parakeet Unified English, unos 731 MB).
+3. Comprueba que el comando funciona:
+
+   ```powershell
+   hex --version
+   ```
+
+4. Vuelve a RECREC. En **TRANSCRIPCIÓN** el botón **Audio to text...** debe
+   estar activo. Si no, pulsa **Get Hex** o reinicia RECREC.
+
+![Página de descarga de Hex](screenshots/hex-site.png)
+
+### Transcribir una grabación
+
+1. Graba un vídeo con voz.
+2. Al terminar, elige **Español** o **English** en el diálogo.
+3. RECREC ejecuta Hex, guarda `<vídeo>.txt` y `<vídeo>.mp4.json` junto al
+   vídeo, y sube el JSON al bucket.
+4. El visor muestra las frases con su tiempo, un buscador y los botones
+   **Copiar con tiempos** y **Copiar texto**.
+
+La primera transcripción en español descarga Parakeet v3 (unos 739 MB). Es una
+descarga única; después funciona sin conexión.
+
+> RECREC activa automáticamente el Lab de Hex **Timestamps in API
+> transcripts**, necesario para los tiempos por palabra. No hace falta que lo
+> actives a mano.
+
+---
+
+## 5. Problemas frecuentes
+
+| Síntoma | Causa probable | Solución |
+|---|---|---|
+| R2 responde 401/403 al subir | Credenciales S3 incorrectas o el token no incluye el bucket | Revisa Access Key, Secret y el scope del token R2 |
+| El visor da 404 | Public URL incorrecta o el panel no está desplegado | Copia la URL del proyecto Pages/Worker, sin `/` final |
+| El panel da 500 `reading 'get'` | Falta el binding R2 `BUCKET` | Añádelo en Pages/Worker y vuelve a desplegar |
+| El login del panel da 401 | La contraseña cambió | Abre **Open admin panel** y usa la contraseña actual o **New password** |
+| El vídeo da 410 | Está desactivado o eliminado | Actívalo de nuevo desde el panel |
+| El botón Audio to text está desactivado | Hex no está instalado o no está en el PATH | Instala Hex y comprueba `hex --version` |
+| La transcripción tarda | El modelo se está descargando o el vídeo es largo | Espera; el visor se actualiza solo |
+| El token de Cloudflare falla | Es un token de cuenta, no de usuario | Usa el enlace **Create token...** de la app |
+
+---
+
+## 6. Seguridad y buenas prácticas
+
+- **Mantén el bucket privado.** No actives R2.dev public access. El panel sirve
+  los vídeos y los transcripts.
+- Usa un token R2 dedicado, con permiso **Object Read & Write** y limitado al
+  bucket `recrec`.
+- El token de API de Cloudflare del setup automático solo se usa durante la
+  creación. Puedes revocarlo en Cloudflare cuando termine.
+- La contraseña del panel se guarda en los ajustes de RECREC y como hash en
+  `_admin/auth.json`. Rótala con **New password** si la compartiste.
+- Los vídeos desactivados o eliminados devuelven 410, y su transcripción
+  devuelve 404.
+- Hex ejecuta el modelo en tu equipo; el audio no se sube a Cloudflare.
+
+---
+
+## 7. Enlaces útiles
+
+- Releases de RECREC: <https://github.com/dyyys0ft/RECREC/releases/latest>
+- Cloudflare R2: <https://dash.cloudflare.com/?to=/:account/r2>
+- Tokens de API de Cloudflare:
+  <https://dash.cloudflare.com/profile/api-tokens>
+- Documentación de Cloudflare para crear tokens:
+  <https://developers.cloudflare.com/fundamentals/api/get-started/create-token/>
+- Hex: <https://anoma.ly/hex> · <https://github.com/anomalyco/hex>
+- Panel de RECREC: `https://tu-proyecto.pages.dev/admin`
+
+> Las capturas de Cloudflare de esta guía proceden de la documentación oficial
+> de Cloudflare y se incluyen como referencia visual.

@@ -109,6 +109,7 @@ namespace recrec
 
         winrt::Microsoft::UI::Xaml::Controls::ComboBox m_kindBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::ListView m_sourceList{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_chooseSourceButton{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_previewMessage{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_sourceLabel{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_busyText{ nullptr };

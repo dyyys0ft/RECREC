@@ -1038,6 +1038,8 @@ namespace recrec
             Tr(L"Choose source...", L"Elegir fuente..."))));
         chooseButton.Click([this](auto const&, RoutedEventArgs const&)
         {
+            if (m_recording)
+                return;
             SourceInfo source;
             bool region = false;
             if (!SourcePicker::Pick(GetActiveWindow(), source, region))
@@ -1058,6 +1060,7 @@ namespace recrec
             if (!m_recording)
                 StartPreview();
         });
+        m_chooseSourceButton = chooseButton;
         sourceButtons.Children().Append(chooseButton);
 
         sourcesSection.Content.Children().Append(sourceButtons);
@@ -3671,6 +3674,11 @@ namespace recrec
         auto base = recording ? Brush(220, 38, 38) : Brush(34, 197, 94);
         auto hover = recording ? Brush(239, 68, 68) : Brush(45, 212, 105);
         auto pressed = recording ? Brush(185, 28, 28) : Brush(25, 168, 78);
+
+        if (m_chooseSourceButton)
+            m_chooseSourceButton.IsEnabled(!recording);
+        if (m_sourceList)
+            m_sourceList.IsEnabled(!recording);
 
         auto accessibleName = recording
             ? label

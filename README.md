@@ -6,6 +6,11 @@ Graphics Capture**, **Direct3D 11**, **WASAPI**, and **Media Foundation**.
 This is the native rewrite of the earlier C#/WPF `recrec` app. It lives beside
 the existing projects so nothing is overwritten.
 
+## Setup guide
+
+New to Cloudflare or Hex? Follow the step-by-step guide with screenshots
+(in Spanish): [docs/GUIA-CONFIGURACION.md](docs/GUIA-CONFIGURACION.md).
+
 ## Screenshots
 
 | Main window | Sections and Cloudflare R2 |

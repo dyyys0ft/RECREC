@@ -483,6 +483,11 @@ h1{font-size:17px;margin:0 0 4px;overflow-wrap:anywhere;font-weight:600}
 .transcript-search input{width:100%;padding:8px 10px;border-radius:8px;border:1px solid #35353d;
   background:#1b1b1e;color:#f5f5f7;font:inherit;outline:none}
 .transcript-search input:focus{border-color:#22c55e}
+.transcript-tools{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid #27272c;flex:none;flex-wrap:wrap}
+.transcript-tools button{border:1px solid #35353d;background:#1c1c20;color:#e8e8ee;border-radius:8px;
+  padding:6px 9px;font:500 10.5px inherit;cursor:pointer}
+.transcript-tools button:hover{border-color:#55555f}
+.transcript-tools button:disabled{opacity:.45;cursor:default}
 .transcript-box{padding:6px 16px 16px;overflow:auto;color:#b8b8c0;font-size:12.5px}
 .seg{display:grid;grid-template-columns:54px 1fr;gap:10px;padding:9px 0;
   border-bottom:1px solid #222227;cursor:pointer}
@@ -520,6 +525,10 @@ footer{text-align:center;color:#5f5f68;font-size:11px;margin-top:24px}
         <span class="pill" id="transcriptPill">Pendiente</span></div>
       <div class="transcript-search"><input id="transcriptSearch" type="search"
         placeholder="Buscar palabra..." autocomplete="off"></div>
+      <div class="transcript-tools">
+        <button id="copyTimed" type="button" disabled>Copiar con tiempos</button>
+        <button id="copyText" type="button" disabled>Copiar texto</button>
+      </div>
       <div class="transcript-box" id="transcript" data-transcript-key="${safeKey}"
         data-transcript-url="/transcript/${encodedKey}">
         <div class="transcript-empty"><strong>Transcripción pendiente</strong>
@@ -545,6 +554,8 @@ const player = document.getElementById('player');
 const transcriptBox = document.getElementById('transcript');
 const transcriptPill = document.getElementById('transcriptPill');
 const transcriptSearch = document.getElementById('transcriptSearch');
+const copyTimedButton = document.getElementById('copyTimed');
+const copyTextButton = document.getElementById('copyText');
 let transcriptData = null;
 let pollTimer = null;
 let pollDeadline = 0;
@@ -568,20 +579,47 @@ function highlight(text, query) {
   const q = query.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&');
   return escaped.replace(new RegExp('(' + q + ')', 'ig'), '<mark>$1</mark>');
 }
+function transcriptItems() {
+  if (!transcriptData) return [];
+  const segments = Array.isArray(transcriptData.segments) ? transcriptData.segments : [];
+  const words = Array.isArray(transcriptData.words) ? transcriptData.words : [];
+  if (segments.length) return segments;
+  const items = [];
+  for (let i = 0; i < words.length; i += 12) {
+    const group = words.slice(i, i + 12);
+    items.push({ text: group.map(w => w.text).join(' '),
+      startMs: group[0].startMs, endMs: group[group.length - 1].endMs });
+  }
+  return items;
+}
+function timedTranscriptText() {
+  return transcriptItems().map(item =>
+    '[' + fmtTime(item.startMs) + '] ' + item.text).join('\\n');
+}
+function plainTranscriptText() {
+  if (!transcriptData) return '';
+  if (transcriptData.transcript) return transcriptData.transcript;
+  return transcriptItems().map(item => item.text).join(' ');
+}
+async function copyTranscriptText(text, button) {
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    prompt('Copia el texto', text);
+  }
+  const label = button.textContent;
+  button.textContent = 'Copiado';
+  setTimeout(() => { button.textContent = label; }, 1500);
+}
+function setTranscriptCopyEnabled(enabled) {
+  copyTimedButton.disabled = !enabled;
+  copyTextButton.disabled = !enabled;
+}
 function renderTranscript() {
   if (!transcriptData) return;
   const query = transcriptSearch.value.trim();
-  const segments = Array.isArray(transcriptData.segments) ? transcriptData.segments : [];
-  const words = Array.isArray(transcriptData.words) ? transcriptData.words : [];
-  let items = segments;
-  if (!items.length && words.length) {
-    items = [];
-    for (let i = 0; i < words.length; i += 12) {
-      const group = words.slice(i, i + 12);
-      items.push({ text: group.map(w => w.text).join(' '),
-        startMs: group[0].startMs, endMs: group[group.length - 1].endMs });
-    }
-  }
+  const items = transcriptItems();
   const visible = query
     ? items.filter(item => String(item.text).toLowerCase().includes(query.toLowerCase()))
     : items;
@@ -620,6 +658,7 @@ async function loadTranscript() {
     const res = await fetch(transcriptBox.dataset.transcriptUrl, { cache: 'no-store' });
     if (res.status === 404) {
       setTranscriptPill('Pendiente', false);
+      setTranscriptCopyEnabled(false);
       transcriptBox.innerHTML = '<div class="transcript-empty"><strong>Transcripción pendiente</strong>' +
         'Aparecerá aquí cuando RECREC termine de transcribir el vídeo.</div>';
       schedulePoll();
@@ -628,9 +667,11 @@ async function loadTranscript() {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     transcriptData = await res.json();
     setTranscriptPill('Listo', true);
+    setTranscriptCopyEnabled(true);
     renderTranscript();
   } catch (error) {
     setTranscriptPill('No disponible', false);
+    setTranscriptCopyEnabled(false);
     transcriptBox.innerHTML = '<div class="transcript-empty"><strong>No disponible</strong>' +
       'No se pudo cargar la transcripción.</div>';
   }
@@ -648,6 +689,10 @@ function schedulePoll() {
   }, 5000);
 }
 transcriptSearch.addEventListener('input', renderTranscript);
+copyTimedButton.addEventListener('click', () =>
+  copyTranscriptText(timedTranscriptText(), copyTimedButton));
+copyTextButton.addEventListener('click', () =>
+  copyTranscriptText(plainTranscriptText(), copyTextButton));
 loadTranscript();
 </script>
 </body></html>`;
