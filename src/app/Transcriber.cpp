@@ -779,18 +779,12 @@ namespace recrec
         }
 
         std::wstring PickModel(JsonArray const& models,
-            std::wstring const& language, std::wstring& error)
+            std::wstring& error)
         {
-            auto preferred = language == L"es"
-                ? std::wstring(L"parakeet_v3")
-                : std::wstring(L"parakeet_unified_en");
+            // Parakeet v3 detects the spoken language and gives word times.
+            auto preferred = std::wstring(L"parakeet_v3");
             if (ModelInstalled(models, preferred))
                 return preferred;
-            if (language == L"es" && ModelInstalled(models, L"parakeet_v3"))
-                return L"parakeet_v3";
-            if (language != L"es" &&
-                ModelInstalled(models, L"parakeet_unified_en"))
-                return L"parakeet_unified_en";
             error = preferred;
             return {};
         }
@@ -880,7 +874,6 @@ namespace recrec
     bool TranscribeFile(
         TranscriptionEngine const& engine,
         std::wstring const& input,
-        std::wstring const& language,
         std::wstring const& outputFolder,
         TranscriptionProgress const& progress,
         std::wstring& textPath,
@@ -948,8 +941,8 @@ namespace recrec
             return false;
         }
 
-        auto lang = language == L"es" ? L"es" : L"en";
-        auto model = PickModel(models, lang, error);
+        auto lang = std::wstring(L"auto");
+        auto model = PickModel(models, error);
         if (model.empty())
         {
             auto missing = error;
@@ -962,9 +955,9 @@ namespace recrec
         }
 
         if (progress)
-            progress(Tr(L"Transcribing with Hex...",
-                L"Transcribiendo con Hex..."));
-        Log(L"Transcribe: running Hex model " + model + L" (" + lang + L")");
+            progress(Tr(L"Detecting the language and transcribing with Hex...",
+                L"Detectando el idioma y transcribiendo con Hex..."));
+        Log(L"Transcribe: running Hex model " + model + L" (auto-detect)");
 
         std::ifstream wavFile(wave, std::ios::binary);
         std::string wav((std::istreambuf_iterator<char>(wavFile)),

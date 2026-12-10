@@ -186,7 +186,8 @@ diagnostic tool.
 - **Saving and transcription loaders**: a spinner overlay appears while the MP4
   is finalized and while Hex is transcribing.
 - **Transcribe right after recording**: when a recording finishes and it had
-  audio, the language dialog appears immediately (Espanol / English / Cancelar).
+  audio, Hex detects the spoken language and transcribes automatically. No
+  language prompt.
 - **Webcam overlay**: circular, always-on-top, draggable bubble captured in
   display and region recordings. If the camera delivers a black frame (closed
   privacy shutter or covered lens) the bubble says "No image" instead of showing
@@ -195,8 +196,12 @@ diagnostic tool.
   A/V timeline: paused time is removed from the output.
 - **App logo**: `assets\recrec.png` for the header and `assets\recrec.ico` for the
   window/taskbar icon (see `assets\README.txt`).
+- **One folder per recording**: every new recording gets its own folder with
+  the video, the transcription and the screenshots. The HUD has a camera
+  button; each click saves `screenshot-001.png`, `screenshot-002.png`... in
+  that folder.
 - **Local audio-to-text with word timestamps**: pick an audio or video file and
-  get a `.txt` plus a `.json` next to it. Uses [Hex](https://github.com/anomalyco/hex),
+  get a `.txt` plus a `.json` in the recording folder. Uses [Hex](https://github.com/anomalyco/hex),
   the local speech engine, with Parakeet word timings (the audio is decoded with
   Media Foundation, so no ffmpeg is needed). The engine is optional and only
   runs while a transcription is in progress; nothing is started at launch.
@@ -318,9 +323,9 @@ registers an uninstaller. Requirements: Windows 10 2004+ / Windows 11 x64 and
 the Windows App Runtime 1.7.
 
 `tools\release.ps1` also builds the **fast installer**: a 2.7 MB setup plus a
-`payload` folder next to it (`dist\recrec_<ver>.zip`). An unsigned 120 MB setup
-takes ~20 s to start the first time because Windows Defender scans the whole
-file; the split version starts in ~2 s. See `docs/installer.md`.
+`payload` folder next to it (`dist\recrec_<ver>.zip`). An unsigned 67 MB setup
+takes a few seconds to start the first time because Windows Defender scans the
+whole file; the split version starts in ~2 s. See `docs/installer.md`.
 
 ## Updates
 
@@ -361,9 +366,9 @@ transcripts**, and asks the local Hex service for word timings. If Hex is not
 installed, the **Audio to text...** button stays disabled and the card shows a
 **Get Hex** button; everything else works the same.
 
-The first English transcription uses the installed Parakeet Unified English
-model. Spanish uses Parakeet v3 (multilingual); if it is not installed yet, Hex
-downloads it the first time (about 739 MB) and RECREC shows the progress.
+Transcription uses Parakeet v3, which detects the spoken language and returns
+word timings. If it is not installed yet, Hex downloads it the first time
+(about 739 MB) and RECREC shows the progress.
 
 Supported inputs are the formats Windows can decode: MP4, MOV, AVI, MP3, WAV,
 M4A, WMA and the app's own recordings. For FLAC, OGG or Opus, install ffmpeg
@@ -378,10 +383,9 @@ The `.json` contains the transcript, segments and every word with its
 [00:05.200] ...
 ```
 
-- If the audio/video lives in the recording folder, both files are saved next to
-  it, so the video and its transcription stay together.
-- Otherwise they go to the `transcriptions` folder next to the recording
-  folder.
+- New recordings live in their own folder, so the video, the `.txt`, the
+  `.json` and the `screenshot-*.png` files stay together.
+- Manual files save the transcription next to the input file.
 - When the video was uploaded to R2, RECREC uploads `<key>.json` next to it;
   the watch page reads `/transcript/<key>` and shows the phrases with
   clickable timestamps and a word search box.

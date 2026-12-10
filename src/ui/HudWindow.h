@@ -26,6 +26,7 @@ namespace recrec
             BoolFn togglePause,
             BoolFn toggleMic,
             BoolFn toggleSystem,
+            VoidFn screenshot,
             BoolFn isPaused,
             BoolFn micEnabled,
             BoolFn systemEnabled,
@@ -35,6 +36,7 @@ namespace recrec
 
         void Show();
         void Close();
+        HWND Handle() const { return m_hwnd; }
 
     private:
         static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -50,6 +52,7 @@ namespace recrec
             System,
             Pause,
             Stop,
+            Screenshot,
             Minimize,
             Expand
         };
@@ -68,6 +71,7 @@ namespace recrec
         BoolFn m_togglePause;
         BoolFn m_toggleMic;
         BoolFn m_toggleSystem;
+        VoidFn m_screenshot;
         BoolFn m_isPaused;
         BoolFn m_micEnabled;
         BoolFn m_systemEnabled;
@@ -75,7 +79,7 @@ namespace recrec
         LevelFn m_systemLevel;
 
         int m_width = 56;
-        int m_height = 240;
+        int m_height = 278;
         bool m_minimized = false;
         float m_phase = 0.0f;
 

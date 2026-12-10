@@ -21,12 +21,6 @@ namespace
             return 2;
 
         std::wstring input = argv[2];
-        std::wstring language = L"es";
-        for (int i = 3; i + 1 < argc; ++i)
-        {
-            if (std::wstring(argv[i]) == L"--lang")
-                language = argv[++i];
-        }
 
         auto engine = recrec::FindTranscriptionEngine();
         recrec::Log(L"CLI: transcribe " + input +
@@ -40,7 +34,7 @@ namespace
         std::wstring text;
         std::wstring json;
         std::wstring error;
-        if (!recrec::TranscribeFile(engine, input, language, L"", {},
+        if (!recrec::TranscribeFile(engine, input, L"", {},
                 text, json, error))
         {
             recrec::Log(L"CLI: transcription failed: " + error);

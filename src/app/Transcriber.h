@@ -28,7 +28,6 @@ namespace recrec
     bool TranscribeFile(
         TranscriptionEngine const& engine,
         std::wstring const& input,
-        std::wstring const& language,
         std::wstring const& outputFolder,
         TranscriptionProgress const& progress,
         std::wstring& textPath,

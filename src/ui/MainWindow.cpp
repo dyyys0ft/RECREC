@@ -20,6 +20,7 @@
 
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <wincodec.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <shellapi.h>
@@ -93,6 +94,102 @@ namespace recrec
                 }
             }
             CloseClipboard();
+        }
+
+        bool SaveHBitmapAsPng(HBITMAP bitmap, std::wstring const& path,
+            std::wstring& error)
+        {
+            winrt::com_ptr<IWICImagingFactory> factory;
+            if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                    CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.put()))))
+            {
+                error = L"No se pudo iniciar WIC";
+                return false;
+            }
+
+            winrt::com_ptr<IWICBitmap> source;
+            if (FAILED(factory->CreateBitmapFromHBITMAP(bitmap, nullptr,
+                    WICBitmapIgnoreAlpha, source.put())))
+            {
+                error = L"No se pudo convertir la captura";
+                return false;
+            }
+
+            winrt::com_ptr<IWICStream> stream;
+            if (FAILED(factory->CreateStream(stream.put())) ||
+                FAILED(stream->InitializeFromFilename(path.c_str(),
+                    GENERIC_WRITE)))
+            {
+                error = L"No se pudo crear el archivo PNG";
+                return false;
+            }
+
+            winrt::com_ptr<IWICBitmapEncoder> encoder;
+            if (FAILED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr,
+                    encoder.put())) ||
+                FAILED(encoder->Initialize(stream.get(),
+                    WICBitmapEncoderNoCache)))
+            {
+                error = L"No se pudo iniciar el codificador PNG";
+                return false;
+            }
+
+            winrt::com_ptr<IWICBitmapFrameEncode> frame;
+            winrt::com_ptr<IPropertyBag2> properties;
+            if (FAILED(encoder->CreateNewFrame(frame.put(),
+                    properties.put())) ||
+                FAILED(frame->Initialize(properties.get())))
+            {
+                error = L"No se pudo crear el cuadro PNG";
+                return false;
+            }
+
+            UINT width = 0;
+            UINT height = 0;
+            source->GetSize(&width, &height);
+            frame->SetSize(width, height);
+            WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+            frame->SetPixelFormat(&format);
+            if (FAILED(frame->WriteSource(source.get(), nullptr)) ||
+                FAILED(frame->Commit()) || FAILED(encoder->Commit()))
+            {
+                error = L"No se pudo escribir el PNG";
+                return false;
+            }
+            return true;
+        }
+
+        void MoveScreenshots(std::wstring const& from, std::wstring const& to)
+        {
+            if (from.empty() || to.empty())
+                return;
+            if (_wcsicmp(from.c_str(), to.c_str()) == 0)
+                return;
+
+            std::error_code error;
+            std::filesystem::create_directories(to, error);
+            for (auto const& entry : std::filesystem::directory_iterator(from,
+                     error))
+            {
+                if (!entry.is_regular_file(error))
+                    continue;
+                auto name = entry.path().filename().wstring();
+                if (name.rfind(L"screenshot-", 0) != 0)
+                    continue;
+                auto target = std::filesystem::path(to) / name;
+                std::filesystem::rename(entry.path(), target, error);
+                if (error)
+                {
+                    error.clear();
+                    std::filesystem::copy_file(entry.path(), target,
+                        std::filesystem::copy_options::overwrite_existing,
+                        error);
+                    if (!error)
+                        std::filesystem::remove(entry.path(), error);
+                }
+                error.clear();
+            }
+            std::filesystem::remove(from, error);
         }
 
         Border Card(UIElement const& child)
@@ -1539,13 +1636,6 @@ namespace recrec
         transcribeRow.Spacing(6);
         transcribeRow.Margin(Thickness{ 0, 0, 0, 0 });
 
-        m_transcribeLanguage = ComboBox();
-        m_transcribeLanguage.Width(96);
-        m_transcribeLanguage.Items().Append(box_value(L"Espa\u00f1ol"));
-        m_transcribeLanguage.Items().Append(box_value(L"English"));
-        m_transcribeLanguage.SelectedIndex(1);
-        transcribeRow.Children().Append(m_transcribeLanguage);
-
         m_transcribeButton = Button();
         m_transcribeButton.Content(box_value(winrt::hstring(
             Tr(L"Audio to text...", L"Audio a texto..."))));
@@ -1560,8 +1650,7 @@ namespace recrec
             Tr(L"Open texts", L"Abrir textos"))));
         openTexts.Click([this](auto const&, RoutedEventArgs const&)
         {
-            auto folder = (std::filesystem::path(m_settings->outputDir).parent_path()
-                / L"transcriptions").wstring();
+            auto folder = m_settings->outputDir;
             std::error_code error;
             std::filesystem::create_directories(folder, error);
             ShellExecuteW(nullptr, L"open", folder.c_str(),
@@ -1575,7 +1664,6 @@ namespace recrec
         // button stays disabled and this note explains how to get it.
         m_transcriptionReady = FindTranscriptionEngine().IsReady();
         m_transcribeButton.IsEnabled(m_transcriptionReady);
-        m_transcribeLanguage.IsEnabled(m_transcriptionReady);
         if (!m_transcriptionReady)
         {
             ToolTipService::SetToolTip(m_transcribeButton, box_value(winrt::hstring(Tr(
@@ -3613,6 +3701,9 @@ namespace recrec
         auto started = false;
         Log(L"UI: starting recording");
         m_lastRecordingPreview = 0;
+        m_recordingFolder.clear();
+        m_defaultFinalPath.clear();
+        m_screenshotIndex = 1;
         if (m_controller)
         {
             m_controller->SetUnexpectedStopHandler([this](std::wstring const& reason)
@@ -3652,6 +3743,36 @@ namespace recrec
         m_paused = false;
         m_micEnabled = true;
         m_systemEnabled = m_settings->systemAudio;
+        m_screenshotIndex = 1;
+        if (m_controller)
+        {
+            if (m_controller->UsingTemporaryOutput())
+            {
+                if (m_selected >= 0 &&
+                    m_selected < static_cast<int>(m_sources.size()))
+                {
+                    m_defaultFinalPath = RecordingController::BuildOutputPath(
+                        *m_settings, m_sources[m_selected]);
+                }
+                else
+                {
+                    auto folder = std::filesystem::path(m_settings->outputDir) /
+                        L"recording";
+                    std::error_code folderError;
+                    std::filesystem::create_directories(folder, folderError);
+                    m_defaultFinalPath =
+                        (folder / L"recording.mp4").wstring();
+                }
+                m_recordingFolder = std::filesystem::path(m_defaultFinalPath)
+                    .parent_path().wstring();
+            }
+            else
+            {
+                m_defaultFinalPath = m_controller->OutputPath();
+                m_recordingFolder = std::filesystem::path(m_defaultFinalPath)
+                    .parent_path().wstring();
+            }
+        }
         m_pausedTotal = std::chrono::steady_clock::duration{};
         if (m_previewCard)
         {
@@ -3842,6 +3963,10 @@ namespace recrec
             },
             [this]
             {
+                CaptureScreenshot();
+            },
+            [this]
+            {
                 return m_paused;
             },
             [this]
@@ -3861,6 +3986,121 @@ namespace recrec
                 return m_controller ? m_controller->SystemLevel() : 0.0f;
             });
         m_hud->Show();
+    }
+
+    void MainWindow::CaptureScreenshot()
+    {
+        if (!m_recording || !m_controller)
+            return;
+
+        if (m_recordingFolder.empty())
+        {
+            auto output = m_controller->OutputPath();
+            if (!output.empty())
+                m_recordingFolder = std::filesystem::path(output)
+                    .parent_path().wstring();
+        }
+        if (m_recordingFolder.empty())
+            return;
+
+        std::error_code folderError;
+        std::filesystem::create_directories(m_recordingFolder, folderError);
+
+        RECT capture{};
+        if (m_selected >= 0 &&
+            m_selected < static_cast<int>(m_sources.size()))
+        {
+            auto const& source = m_sources[m_selected];
+            if ((source.kind == SourceKind::Display ||
+                    source.kind == SourceKind::Region) &&
+                source.monitor)
+            {
+                MONITORINFO info{};
+                info.cbSize = sizeof(info);
+                if (GetMonitorInfoW(source.monitor, &info))
+                {
+                    capture = info.rcMonitor;
+                    if (source.kind == SourceKind::Region)
+                    {
+                        capture.left = info.rcMonitor.left + source.cropX;
+                        capture.top = info.rcMonitor.top + source.cropY;
+                        capture.right = capture.left + source.cropW;
+                        capture.bottom = capture.top + source.cropH;
+                    }
+                }
+            }
+            else if (source.hwnd)
+            {
+                GetWindowRect(source.hwnd, &capture);
+                if (source.kind == SourceKind::Tab &&
+                    source.cropW > 0 && source.cropH > 0)
+                {
+                    capture.left += source.cropX;
+                    capture.top += source.cropY;
+                    capture.right = capture.left + source.cropW;
+                    capture.bottom = capture.top + source.cropH;
+                }
+            }
+        }
+
+        if (capture.right <= capture.left ||
+            capture.bottom <= capture.top)
+        {
+            capture.left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            capture.top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            capture.right = capture.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            capture.bottom = capture.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        }
+
+        auto width = capture.right - capture.left;
+        auto height = capture.bottom - capture.top;
+        if (width <= 0 || height <= 0)
+            return;
+
+        // The HUD is a layered window; hide it so it is not in the picture.
+        auto hud = m_hud ? m_hud->Handle() : nullptr;
+        if (hud)
+            ShowWindow(hud, SW_HIDE);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+
+        auto screenDc = GetDC(nullptr);
+        auto memoryDc = CreateCompatibleDC(screenDc);
+        auto bitmap = CreateCompatibleBitmap(screenDc, width, height);
+        auto old = SelectObject(memoryDc, bitmap);
+        auto copied = BitBlt(memoryDc, 0, 0, width, height, screenDc,
+            capture.left, capture.top, SRCCOPY | CAPTUREBLT);
+        SelectObject(memoryDc, old);
+        DeleteDC(memoryDc);
+        ReleaseDC(nullptr, screenDc);
+
+        if (hud)
+            ShowWindow(hud, SW_SHOWNOACTIVATE);
+
+        if (!copied)
+        {
+            DeleteObject(bitmap);
+            SetStatus(Tr(L"Could not capture the screen",
+                L"No se pudo capturar la pantalla"));
+            return;
+        }
+
+        wchar_t name[64]{};
+        swprintf_s(name, L"screenshot-%03d.png", m_screenshotIndex++);
+        auto target = (std::filesystem::path(m_recordingFolder) / name)
+            .wstring();
+        std::wstring error;
+        auto saved = SaveHBitmapAsPng(bitmap, target, error);
+        DeleteObject(bitmap);
+        if (!saved)
+        {
+            SetStatus(Tr(L"Screenshot failed: ", L"Error al capturar: ") +
+                error);
+            Log(L"Screenshot: " + error);
+            return;
+        }
+
+        SetStatus(Tr(L"Screenshot saved", L"Captura guardada"));
+        Log(L"Screenshot: saved " + target);
     }
 
     bool MainWindow::TogglePause()
@@ -3910,82 +4150,26 @@ namespace recrec
         return m_systemEnabled;
     }
 
-    std::wstring MainWindow::AskTranscriptionLanguage()
-    {
-        auto instruction = Tr(L"Which language should the transcription use?",
-            L"\u00bfEn qu\u00e9 idioma quieres la transcripci\u00f3n?");
-        auto content = Tr(L"The engine runs only while this file is transcribed.",
-            L"El motor solo se ejecuta mientras se transcribe este archivo.");
-
-        TASKDIALOG_BUTTON buttons[] = {
-            { 101, L"Espa\u00f1ol" },
-            { 102, L"English" },
-            { 103, L"Cancelar" }
-        };
-        TASKDIALOGCONFIG config{};
-        config.cbSize = sizeof(config);
-        config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
-        config.pszWindowTitle = L"recrec";
-        config.pszMainInstruction = instruction.c_str();
-        config.pszContent = content.c_str();
-        config.pButtons = buttons;
-        config.cButtons = 3;
-        config.nDefaultButton = (m_transcribeLanguage &&
-            m_transcribeLanguage.SelectedIndex() == 0) ? 101 : 102;
-
-        int pressed = 0;
-        auto dialogResult = TaskDialogIndirect(&config, &pressed, nullptr, nullptr);
-        if (FAILED(dialogResult))
-        {
-            auto answer = MessageBoxW(nullptr,
-                L"Espanol = Si / English = No / Cancelar",
-                L"recrec", MB_YESNOCANCEL | MB_ICONQUESTION);
-            pressed = answer == IDYES ? 101 : (answer == IDNO ? 102 : 103);
-        }
-
-        if (pressed == 101)
-            return L"es";
-        if (pressed == 102)
-            return L"en";
-        return {};
-    }
-
     void MainWindow::PromptTranscribeRecording(std::wstring const& path)
     {
-        // The engine is optional: never offer transcription when it is not
-        // installed, just show the recording.
+        // Hex detects the spoken language; no language prompt is needed.
         if (!FindTranscriptionEngine().IsReady())
         {
             RevealInExplorer(path);
             return;
         }
-
-        auto language = AskTranscriptionLanguage();
-        if (language.empty())
-        {
-            RevealInExplorer(path);
-            return;
-        }
-        StartTranscription(path, language);
+        StartTranscription(path);
     }
 
     void MainWindow::TranscribeAudioFile()
     {
-        auto language = AskTranscriptionLanguage();
-        if (language.empty())
-        {
-            SetStatus(Tr(L"Transcription cancelled", L"Transcripci\u00f3n cancelada"));
-            return;
-        }
-
         std::wstring file;
         if (!PickAudioFile(file))
             return;
-
-        StartTranscription(file, language);
+        StartTranscription(file);
     }
 
-    void MainWindow::StartTranscription(std::wstring const& file, std::wstring const& language)
+    void MainWindow::StartTranscription(std::wstring const& file)
     {
         auto engine = FindTranscriptionEngine();
         if (!engine.IsReady())
@@ -4003,36 +4187,27 @@ namespace recrec
                 nullptr, nullptr, SW_SHOWNORMAL);
             return;
         }
-        std::wstring outputFolder;
-        {
-            auto configured = std::filesystem::path(m_settings->outputDir);
-            auto inputFolder = std::filesystem::path(file).parent_path();
-            std::error_code folderError;
-            if (!configured.empty() &&
-                std::filesystem::equivalent(inputFolder, configured, folderError))
-            {
-                // Keep the video and its text together.
-                outputFolder = configured.wstring();
-            }
-            else
-            {
-                outputFolder = (configured.parent_path() / L"transcriptions").wstring();
-            }
-        }
+        // Every recording lives in its own folder; keep the text and the
+        // word-timed JSON next to the video.
+        auto outputFolder = std::filesystem::path(file).parent_path().wstring();
+        if (outputFolder.empty())
+            outputFolder = m_settings->outputDir;
 
         if (m_transcribeButton)
             m_transcribeButton.IsEnabled(false);
-        SetStatus(Tr(L"Transcribing audio...", L"Transcribiendo audio..."));
+        SetStatus(Tr(L"Detecting language and transcribing...",
+            L"Detectando el idioma y transcribiendo..."));
 
-        ShowBusy(Tr(L"Transcribing...", L"Transcribiendo..."));
+        ShowBusy(Tr(L"Detecting language and transcribing...",
+            L"Detectando el idioma y transcribiendo..."));
 
         auto queue = m_window.DispatcherQueue();
-        std::thread([this, engine, file, language, outputFolder, queue]()
+        std::thread([this, engine, file, outputFolder, queue]()
         {
             std::wstring textPath;
             std::wstring jsonPath;
             std::wstring error;
-            auto ok = TranscribeFile(engine, file, language, outputFolder,
+            auto ok = TranscribeFile(engine, file, outputFolder,
                 [this, queue](std::wstring const& step)
                 {
                     queue.TryEnqueue([this, step]()
@@ -4149,13 +4324,21 @@ namespace recrec
         auto finalPath = m_controller->OutputPath();
         if (m_controller->UsingTemporaryOutput())
         {
-            std::wstring defaultPath;
-            if (m_selected >= 0 && m_selected < static_cast<int>(m_sources.size()))
-                defaultPath = RecordingController::BuildOutputPath(
-                    *m_settings, m_sources[m_selected]);
-            else
-                defaultPath = (std::filesystem::path(m_settings->outputDir) /
-                    L"recording.mp4").wstring();
+            std::wstring defaultPath = m_defaultFinalPath;
+            if (defaultPath.empty())
+            {
+                if (m_selected >= 0 &&
+                    m_selected < static_cast<int>(m_sources.size()))
+                {
+                    defaultPath = RecordingController::BuildOutputPath(
+                        *m_settings, m_sources[m_selected]);
+                }
+                else
+                {
+                    defaultPath = (std::filesystem::path(m_settings->outputDir) /
+                        L"recording.mp4").wstring();
+                }
+            }
 
             finalPath = defaultPath;
             Log(L"Stop: asking for filename");
@@ -4228,6 +4411,16 @@ namespace recrec
                 auto savedPath = finalPath.empty() ? m_savePath : finalPath;
                 if (savedPath.empty())
                     return;
+
+                auto targetFolder = std::filesystem::path(savedPath)
+                    .parent_path().wstring();
+                if (!m_recordingFolder.empty() && !targetFolder.empty() &&
+                    _wcsicmp(m_recordingFolder.c_str(),
+                        targetFolder.c_str()) != 0)
+                {
+                    MoveScreenshots(m_recordingFolder, targetFolder);
+                    m_recordingFolder = targetFolder;
+                }
 
                 // Uploading runs in the background; the transcription prompt
                 // (if any) still appears immediately.

@@ -50,6 +50,7 @@ namespace recrec
         void CancelCountdown();
         void SetRecordButtonState(bool recording, std::wstring const& label);
         void StartCloudUpload(std::wstring const& path);
+        void CaptureScreenshot();
         void UploadNextCloudFile();
         void RefreshCloudStatus();
         void CopyLastCloudLink();
@@ -79,8 +80,7 @@ namespace recrec
         void StopRecording(bool allowPrompt);
         void ShowBusy(std::wstring const& text);
         void HideBusy();
-        std::wstring AskTranscriptionLanguage();
-        void StartTranscription(std::wstring const& file, std::wstring const& language);
+        void StartTranscription(std::wstring const& file);
         void PromptTranscribeRecording(std::wstring const& path);
         winrt::fire_and_forget ShowSettings();
         winrt::fire_and_forget ShowInfo();
@@ -157,7 +157,6 @@ namespace recrec
         winrt::Microsoft::UI::Xaml::Controls::ComboBox m_profileBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::ComboBox m_languageBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::ComboBox m_countdownBox{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::ComboBox m_transcribeLanguage{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Button m_transcribeButton{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_transcribeHint{ nullptr };
         bool m_transcriptionReady = false;
@@ -201,6 +200,9 @@ namespace recrec
         bool m_saveFragmented = true;
         std::chrono::steady_clock::time_point m_saveBegan{};
         std::wstring m_savePath;
+        std::wstring m_recordingFolder;
+        std::wstring m_defaultFinalPath;
+        int m_screenshotIndex = 1;
         std::atomic<int64_t> m_lastRecordingPreview{ 0 };
         std::atomic<bool> m_updateBusy{ false };
         bool m_updateDialogOpen = false;

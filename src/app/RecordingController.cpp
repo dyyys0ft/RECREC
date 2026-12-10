@@ -294,10 +294,12 @@ namespace recrec
         std::filesystem::create_directories(directory);
 
         auto base = SafeName(source.title) + L"_DATE_" + Today();
-        auto path = directory / (base + L".mp4");
+        auto folder = directory / base;
         int suffix = 2;
-        while (std::filesystem::exists(path))
-            path = directory / (base + L" (" + std::to_wstring(suffix++) + L").mp4");
+        while (std::filesystem::exists(folder))
+            folder = directory / (base + L" (" + std::to_wstring(suffix++) + L")");
+        std::filesystem::create_directories(folder);
+        auto path = folder / (folder.filename().wstring() + L".mp4");
         return path.wstring();
     }
 

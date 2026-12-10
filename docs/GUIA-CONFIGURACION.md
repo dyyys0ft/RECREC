@@ -226,8 +226,9 @@ Hex es el motor de voz local que usa RECREC. No sube el audio a ningún
 servidor.
 
 1. Entra en <https://anoma.ly/hex> y descarga el instalador de Windows x64.
-2. Instala Hex y ábrelo una vez. La primera vez descarga un modelo de voz
-   (Parakeet Unified English, unos 731 MB).
+2. Instala Hex y ábrelo una vez. Hex descarga su modelo inicial. RECREC usa
+   además Parakeet v3 (unos 739 MB) la primera vez que transcribe, porque es el
+   que detecta el idioma y da tiempos por palabra.
 3. Comprueba que el comando funciona:
 
    ```powershell
@@ -239,17 +240,24 @@ servidor.
 
 ![Página de descarga de Hex](screenshots/hex-site.png)
 
+### Capturas con la cámara del HUD
+
+Durante la grabación, el HUD tiene un icono de **cámara**. Cada clic guarda una
+captura `screenshot-001.png`, `screenshot-002.png`... en la carpeta de esa
+grabación. La carpeta contiene el vídeo, la transcripción y las capturas.
+
 ### Transcribir una grabación
 
 1. Graba un vídeo con voz.
-2. Al terminar, elige **Español** o **English** en el diálogo.
-3. RECREC ejecuta Hex, guarda `<vídeo>.txt` y `<vídeo>.mp4.json` junto al
-   vídeo, y sube el JSON al bucket.
+2. Al terminar, RECREC detecta el idioma automáticamente y transcribe. No hay
+   diálogo de idioma.
+3. RECREC ejecuta Hex, guarda `<vídeo>.txt` y `<vídeo>.mp4.json` en la misma
+   carpeta del vídeo (junto a las capturas), y sube el JSON al bucket.
 4. El visor muestra las frases con su tiempo, un buscador y los botones
    **Copiar con tiempos** y **Copiar texto**.
 
-La primera transcripción en español descarga Parakeet v3 (unos 739 MB). Es una
-descarga única; después funciona sin conexión.
+La primera transcripción descarga Parakeet v3 (unos 739 MB), el modelo que
+detecta el idioma. Es una descarga única; después funciona sin conexión.
 
 > RECREC activa automáticamente el Lab de Hex **Timestamps in API
 > transcripts**, necesario para los tiempos por palabra. No hace falta que lo

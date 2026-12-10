@@ -115,6 +115,7 @@ target_link_libraries(recrec PRIVATE
     shell32
     shlwapi
     propsys
+    windowscodecs
     runtimeobject
     avrt
     uiautomationcore

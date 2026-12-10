@@ -17,7 +17,7 @@ namespace recrec
         constexpr wchar_t kClassName[] = L"RecrecHudWindow";
         constexpr UINT_PTR kTimerId = 1;
         constexpr int kWidth = 56;
-        constexpr int kHeight = 240;
+        constexpr int kHeight = 278;
         constexpr int kMinHeight = 78;
 
         // Segoe MDL2 Assets glyphs.
@@ -26,6 +26,7 @@ namespace recrec
         constexpr wchar_t kPauseGlyph[] = L"\uE769";
         constexpr wchar_t kPlayGlyph[] = L"\uE768";
         constexpr wchar_t kStopGlyph[] = L"\uE71A";
+        constexpr wchar_t kCameraGlyph[] = L"\uE722";
         constexpr wchar_t kMinimizeGlyph[] = L"\uE921";
         constexpr wchar_t kExpandGlyph[] = L"\uE76C";
 
@@ -132,6 +133,7 @@ namespace recrec
         BoolFn togglePause,
         BoolFn toggleMic,
         BoolFn toggleSystem,
+        VoidFn screenshot,
         BoolFn isPaused,
         BoolFn micEnabled,
         BoolFn systemEnabled,
@@ -143,6 +145,7 @@ namespace recrec
         , m_togglePause(std::move(togglePause))
         , m_toggleMic(std::move(toggleMic))
         , m_toggleSystem(std::move(toggleSystem))
+        , m_screenshot(std::move(screenshot))
         , m_isPaused(std::move(isPaused))
         , m_micEnabled(std::move(micEnabled))
         , m_systemEnabled(std::move(systemEnabled))
@@ -359,16 +362,22 @@ namespace recrec
             addHit(buttonLeft, 160, buttonRight, 194, Action::Stop);
             drawText(kStopGlyph, m_iconFont, 160, 194, RGB(255, 255, 255));
 
+            // Camera: save a screenshot into the recording folder.
+            FillRoundRect(pixels, m_width, m_height,
+                buttonLeft, 198, buttonRight, 232, 8, Color(42, 42, 46));
+            addHit(buttonLeft, 198, buttonRight, 232, Action::Screenshot);
+            drawText(kCameraGlyph, m_iconFont, 198, 232, RGB(245, 245, 247));
+
             auto minimizeLeft = centerX - 12;
             FillRoundRect(pixels, m_width, m_height,
-                minimizeLeft, 198, minimizeLeft + 24, 222, 6, Color(35, 35, 39));
-            addHit(minimizeLeft, 198, minimizeLeft + 24, 222, Action::Minimize);
-            drawText(kMinimizeGlyph, m_iconFont, 198, 222, RGB(169, 156, 194));
+                minimizeLeft, 236, minimizeLeft + 24, 260, 6, Color(35, 35, 39));
+            addHit(minimizeLeft, 236, minimizeLeft + 24, 260, Action::Minimize);
+            drawText(kMinimizeGlyph, m_iconFont, 236, 260, RGB(169, 156, 194));
 
             // Bottom grip.
-            FillRoundRect(pixels, m_width, m_height, 8, 226, m_width - 8, 234, 4,
+            FillRoundRect(pixels, m_width, m_height, 8, 264, m_width - 8, 272, 4,
                 Color(48, 48, 53));
-            addHit(8, 226, m_width - 8, 234, Action::None);
+            addHit(8, 264, m_width - 8, 272, Action::None);
         }
 
         // GDI text clears the alpha channel on a 32-bit DIB; restore opacity
@@ -511,6 +520,10 @@ namespace recrec
                     case Action::Stop:
                         if (self->m_stop)
                             self->m_stop();
+                        break;
+                    case Action::Screenshot:
+                        if (self->m_screenshot)
+                            self->m_screenshot();
                         break;
                     case Action::Minimize:
                         self->SetMinimized(true);
