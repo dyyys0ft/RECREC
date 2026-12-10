@@ -179,7 +179,7 @@ diagnostic tool.
   Minimized mode keeps only the red dot and the expand button. The HUD is
   excluded from the recording (`WDA_EXCLUDEFROMCAPTURE`).
 - **Saving and transcription loaders**: a spinner overlay appears while the MP4
-  is finalized and while whisper is transcribing.
+  is finalized and while Hex is transcribing.
 - **Transcribe right after recording**: when a recording finishes and it had
   audio, the language dialog appears immediately (Espanol / English / Cancelar).
 - **Webcam overlay**: circular, always-on-top, draggable bubble captured in
@@ -190,11 +190,11 @@ diagnostic tool.
   A/V timeline: paused time is removed from the output.
 - **App logo**: `assets\recrec.png` for the header and `assets\recrec.ico` for the
   window/taskbar icon (see `assets\README.txt`).
-- **Local audio-to-text**: pick an audio or video file and get a `.txt` next to
-  it. Uses whisper.cpp (the audio is decoded with Media Foundation, so no ffmpeg
-  is needed). The engine is optional and only runs while a transcription is in
-  progress; nothing is started at launch. Tick the task in the setup (see
-  below).
+- **Local audio-to-text with word timestamps**: pick an audio or video file and
+  get a `.txt` plus a `.json` next to it. Uses [Hex](https://github.com/anomalyco/hex),
+  the local speech engine, with Parakeet word timings (the audio is decoded with
+  Media Foundation, so no ffmpeg is needed). The engine is optional and only
+  runs while a transcription is in progress; nothing is started at launch.
 - Inline **settings card** between the preview and the output-folder row:
   - resolution options generated from the selected source
   - 5 / 10 / 15 / 30 / 60 fps
@@ -341,46 +341,47 @@ first and the manifest last so the updater never points at a missing file. It
 uses `GH_TOKEN`/`GITHUB_TOKEN`, or the token stored by Git Credential Manager
 (sign in once with `gh auth login`).
 
-## Local transcription (optional)
+## Local transcription with Hex (optional)
 
-recrec can turn an audio or video file into a `.txt` without sending anything
-online. It uses `whisper.cpp` for speech recognition and **Media Foundation** to
-decode the audio, so no ffmpeg is needed. The engine only runs while you are
-transcribing; there is no background service and nothing loads at startup.
+recrec turns an audio or video file into a `.txt` and a `.json` without sending
+anything online. It uses [Hex](https://github.com/anomalyco/hex), the local
+speech engine, and **Media Foundation** to decode the audio, so no ffmpeg is
+needed. Hex runs the speech model on your machine; RECREC does not upload the
+audio. The engine only runs while you are transcribing; there is no background
+service and nothing loads at startup.
 
-**Whisper is an optional component of the installer.** On the *Select Additional
-Tasks* page tick **"Local transcription with Whisper"** (66 MB). If it is not
-installed, the app keeps the **Audio to text...** button disabled and shows a
-note saying how to enable it; everything else works the same.
+Install Hex from <https://anoma.ly/hex> (the installer puts `hex` on the PATH).
+RECREC finds `hex.com` or `hex.exe`, turns on Hex Labs' **Timestamps in API
+transcripts**, and asks the local Hex service for word timings. If Hex is not
+installed, the **Audio to text...** button stays disabled and the card shows a
+**Get Hex** button; everything else works the same.
 
-To add it later, run the setup again and tick the task (no need to uninstall).
-
-Manual install (without the setup):
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\setup-whisper.ps1
-```
-
-That downloads `whisper-cli.exe` and `ggml-base.bin` (Spanish + English) into
-`%LOCALAPPDATA%\Recrec\whisper`. The app looks for the engine there and in
-`<install folder>\assets\whisper`. Then use **Audio to text...** and pick a file.
-A dialog asks the language (**Espanol / English / Cancelar**) and the engine only
-runs during that job.
+The first English transcription uses the installed Parakeet Unified English
+model. Spanish uses Parakeet v3 (multilingual); if it is not installed yet, Hex
+downloads it the first time (about 739 MB) and RECREC shows the progress.
 
 Supported inputs are the formats Windows can decode: MP4, MOV, AVI, MP3, WAV,
 M4A, WMA and the app's own recordings. For FLAC, OGG or Opus, install ffmpeg
 (then it is used as a fallback).
 
-The text is saved as `<file>.txt`:
+The text is saved as `<file>.txt` and the full transcript as `<file>.json`.
+The `.json` contains the transcript, segments and every word with its
+`startMs`/`endMs`, which the watch page uses to show timestamps and search:
 
-- If the audio/video lives in the recording folder, the `.txt` is saved next to
+```text
+[00:00.720] Hello, world. This is a transcription test.
+[00:05.200] ...
+```
+
+- If the audio/video lives in the recording folder, both files are saved next to
   it, so the video and its transcription stay together.
-- Otherwise it goes to the `transcriptions` folder next to the recording
+- Otherwise they go to the `transcriptions` folder next to the recording
   folder.
+- When the video was uploaded to R2, RECREC uploads `<key>.json` next to it;
+  the watch page reads `/transcript/<key>` and shows the phrases with
+  clickable timestamps and a word search box.
 
 The folder containing the result is opened when the transcription finishes.
-
-If the engine is missing, the app shows the expected folder and opens it.
 
 ## Current implementation notes
 

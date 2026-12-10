@@ -41,6 +41,7 @@
 #include <ctime>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iterator>
 #include <sstream>
@@ -837,7 +838,7 @@ namespace recrec
         {
             auto engine = FindTranscriptionEngine();
             Log(L"Transcription: ffmpeg=" + engine.ffmpeg +
-                L" whisper=" + engine.whisper + L" model=" + engine.model);
+                L" hex=" + engine.hex);
         }
     }
 
@@ -1567,16 +1568,16 @@ namespace recrec
         auto transcribeSection = MakeSection(Tr(L"TRANSCRIPTION", L"TRANSCRIPCIÓN"), true);
         transcribeSection.Content.Children().Append(transcribeRow);
 
-        // Whisper is an optional component of the installer: when it is not
-        // installed the button stays disabled and this note explains why.
+        // Hex is an external local engine: when it is not installed the
+        // button stays disabled and this note explains how to get it.
         m_transcriptionReady = FindTranscriptionEngine().IsReady();
         m_transcribeButton.IsEnabled(m_transcriptionReady);
         m_transcribeLanguage.IsEnabled(m_transcriptionReady);
         if (!m_transcriptionReady)
         {
             ToolTipService::SetToolTip(m_transcribeButton, box_value(winrt::hstring(Tr(
-                L"Local transcription is not installed.",
-                L"La transcripción local no está instalada."))));
+                L"Install Hex to transcribe locally.",
+                L"Instala Hex para transcribir localmente."))));
         }
 
         m_transcribeHint = TextBlock();
@@ -1584,10 +1585,20 @@ namespace recrec
         m_transcribeHint.TextWrapping(TextWrapping::Wrap);
         m_transcribeHint.Margin(Thickness{ 0, 4, 0, 0 });
         m_transcribeHint.Text(winrt::hstring(Tr(
-            L"Not installed: run the setup again and tick \"Whisper\".",
-            L"No instalado: vuelve a ejecutar el setup y marca \"Whisper\".")));
+            L"Not installed: install Hex from https://anoma.ly/hex to transcribe locally.",
+            L"No instalado: instala Hex desde https://anoma.ly/hex para transcribir localmente.")));
         m_transcribeHint.Visibility(m_transcriptionReady ? Visibility::Collapsed : Visibility::Visible);
         transcribeSection.Content.Children().Append(m_transcribeHint);
+
+        auto getHex = Button();
+        getHex.Content(box_value(winrt::hstring(Tr(L"Get Hex", L"Instalar Hex"))));
+        getHex.Visibility(m_transcriptionReady ? Visibility::Collapsed : Visibility::Visible);
+        getHex.Click([](auto const&, RoutedEventArgs const&)
+        {
+            ShellExecuteW(nullptr, L"open", L"https://anoma.ly/hex",
+                nullptr, nullptr, SW_SHOWNORMAL);
+        });
+        transcribeRow.Children().Append(getHex);
 
         // Transcription is a follow-up action, so it goes to the bottom slot
         // with SAVE (shown after the audio controls).
@@ -2463,6 +2474,60 @@ namespace recrec
             UploadNextCloudFile();
     }
 
+    void MainWindow::UploadTranscriptFor(std::wstring const& videoPath)
+    {
+        auto pending = m_pendingTranscripts.find(videoPath);
+        if (pending == m_pendingTranscripts.end())
+            return;
+        auto key = m_cloudKeys.find(videoPath);
+        if (key == m_cloudKeys.end())
+            return;
+
+        auto jsonPath = pending->second;
+        auto objectKey = key->second + L".json";
+        m_pendingTranscripts.erase(pending);
+
+        CloudConfig config{
+            m_settings->cloudEndpoint,
+            m_settings->cloudBucket,
+            m_settings->cloudAccessKey,
+            m_settings->cloudSecretKey,
+            m_settings->cloudPublicBase,
+            m_settings->cloudPrefix };
+        if (!CloudConfigComplete(config))
+            return;
+
+        std::thread([this, config, objectKey, jsonPath]
+        {
+            std::ifstream file(jsonPath, std::ios::binary);
+            std::string body((std::istreambuf_iterator<char>(file)),
+                std::istreambuf_iterator<char>());
+            if (body.empty())
+            {
+                Log(L"Transcript upload: empty file " + jsonPath);
+                return;
+            }
+            std::wstring error;
+            auto ok = PutCloudObject(config, objectKey, body,
+                "application/json", error);
+            m_window.DispatcherQueue().TryEnqueue([this, ok, error, objectKey]
+            {
+                if (m_shuttingDown)
+                    return;
+                if (ok)
+                {
+                    SetStatus(Tr(L"Transcript uploaded",
+                        L"Transcripción subida"));
+                    Log(L"Transcript uploaded: " + objectKey);
+                }
+                else
+                {
+                    Log(L"Transcript upload failed: " + error);
+                }
+            });
+        }).detach();
+    }
+
     void MainWindow::ScheduleUploadBanner()
     {
         if (!m_uploadBanner)
@@ -2575,7 +2640,7 @@ namespace recrec
                 });
             });
 
-            m_window.DispatcherQueue().TryEnqueue([this, result]
+            m_window.DispatcherQueue().TryEnqueue([this, result, path]
             {
                 m_uploading = false;
                 if (m_shuttingDown)
@@ -2584,6 +2649,8 @@ namespace recrec
                 if (result.ok)
                 {
                     m_lastCloudLink = result.url;
+                    m_cloudKeys[path] = result.key;
+                    UploadTranscriptFor(path);
                     if (m_cloudCopyButton)
                         m_cloudCopyButton.IsEnabled(true);
                     if (m_settings->cloudCopyLink)
@@ -2594,9 +2661,12 @@ namespace recrec
                     if (m_cloudStatusText)
                         m_cloudStatusText.Text(winrt::hstring(result.url));
                     Log(L"Cloud: link " + result.url);
+                    ShellExecuteW(nullptr, L"open", result.url.c_str(),
+                        nullptr, nullptr, SW_SHOWNORMAL);
                 }
                 else
                 {
+                    m_pendingTranscripts.erase(path);
                     SetStatus(Tr(L"Upload failed: ", L"Error al subir: ") +
                         result.error);
                     if (m_cloudStatusText)
@@ -3912,24 +3982,16 @@ namespace recrec
         auto engine = FindTranscriptionEngine();
         if (!engine.IsReady())
         {
-            auto folder = WhisperFolder();
-            std::error_code error;
-            std::filesystem::create_directories(folder, error);
-
             auto message = Tr(
-                L"Local transcription needs whisper.cpp and a model.\n\n"
-                L"Put whisper-cli.exe and a ggml model (for example\n"
-                L"ggml-base-q5_1.bin) in:\n\n",
-                L"La transcripción local necesita whisper.cpp y un modelo.\n\n"
-                L"Pon whisper-cli.exe y un modelo ggml (por ejemplo\n"
-                L"ggml-base-q5_1.bin) en:\n\n");
-            message += folder;
-            message += Tr(
-                L"\n\nThe engine only runs when you press this button.",
-                L"\n\nEl motor solo se ejecuta al pulsar este botón.");
+                L"Local transcription uses Hex.\n\n"
+                L"Install Hex from https://anoma.ly/hex and try again.\n\n"
+                L"Hex runs the speech model locally; RECREC does not upload the audio.",
+                L"La transcripción local usa Hex.\n\n"
+                L"Instala Hex desde https://anoma.ly/hex y vuelve a intentarlo.\n\n"
+                L"Hex ejecuta el modelo de voz localmente; RECREC no sube el audio.");
             MessageBoxW(nullptr, message.c_str(), L"recrec",
                 MB_OK | MB_ICONINFORMATION);
-            ShellExecuteW(nullptr, L"open", folder.c_str(),
+            ShellExecuteW(nullptr, L"open", L"https://anoma.ly/hex",
                 nullptr, nullptr, SW_SHOWNORMAL);
             return;
         }
@@ -3960,9 +4022,19 @@ namespace recrec
         std::thread([this, engine, file, language, outputFolder, queue]()
         {
             std::wstring textPath;
+            std::wstring jsonPath;
             std::wstring error;
-            auto ok = TranscribeFile(engine, file, language, outputFolder, textPath, error);
-            queue.TryEnqueue([this, ok, textPath, error]()
+            auto ok = TranscribeFile(engine, file, language, outputFolder,
+                [this, queue](std::wstring const& step)
+                {
+                    queue.TryEnqueue([this, step]()
+                    {
+                        if (!m_shuttingDown)
+                            ShowBusy(step);
+                    });
+                },
+                textPath, jsonPath, error);
+            queue.TryEnqueue([this, file, ok, textPath, jsonPath, error]()
             {
                 if (m_transcribeButton)
                     m_transcribeButton.IsEnabled(true);
@@ -3978,11 +4050,15 @@ namespace recrec
                     return;
                 }
 
-                SetStatus(Tr(L"Text saved: ", L"Texto guardado: ") +
+                SetStatus(Tr(L"Transcription saved: ",
+                    L"Transcripción guardada: ") +
                     std::filesystem::path(textPath).filename().wstring());
+                m_pendingTranscripts[file] = jsonPath;
+                UploadTranscriptFor(file);
                 auto message = Tr(
-                    L"Text saved to:\n\n",
-                    L"Texto guardado en:\n\n") + textPath;
+                    L"Transcription saved with word timestamps.\n\nText:\n",
+                    L"Transcripción guardada con tiempos por palabra.\n\nTexto:\n") +
+                    textPath + L"\n\nJSON:\n" + jsonPath;
                 MessageBoxW(nullptr, message.c_str(), L"recrec",
                     MB_OK | MB_ICONINFORMATION);
                 auto folder = std::filesystem::path(textPath).parent_path().wstring();

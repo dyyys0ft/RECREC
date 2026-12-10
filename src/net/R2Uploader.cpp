@@ -589,6 +589,7 @@ namespace recrec
                     L": " + Wide(response.body.substr(0, 300));
                 return result;
             }
+            result.key = key;
             result.ok = true;
             Log(L"Cloud: uploaded " + result.url);
             return result;
@@ -698,6 +699,7 @@ namespace recrec
             return result;
         }
 
+        result.key = key;
         result.ok = true;
         Log(L"Cloud: uploaded (multipart) " + result.url);
         return result;

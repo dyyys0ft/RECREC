@@ -14,6 +14,9 @@ links through the Worker, so **Disable** and **Delete** really block the link
 
 - `/admin` - password-protected panel.
 - `/<key>` - public video delivery (only for active videos).
+- `/stream/<key>` - raw MP4 with Range support.
+- `/transcript/<key>` - the transcript JSON uploaded by RECREC next to the
+  video (`<key>.json`), with segments and word timestamps.
 - State is stored in `_admin/state.json` inside the same bucket (small JSON
   with status and share counters; no secrets).
 - Auth is stored in `_admin/auth.json`: a salted SHA-256 hash of the admin
@@ -75,6 +78,14 @@ generates Worker links for old objects too.
 - **Delete** removes the file from R2 and keeps a row in the panel with the
   original date/size and status "deleted" (the link stops working).
 - Links are served with Range support, so browsers can seek/stream the MP4.
+
+## Transcripts
+
+When RECREC transcribes a recording with [Hex](https://github.com/anomalyco/hex),
+it writes `<video>.json` and uploads it next to the video as `<key>.json`.
+The watch page reads `/transcript/<key>`, renders each phrase with its start
+time and lets the viewer search words and click a phrase to seek the player.
+Disabled and deleted videos return 404 for their transcript too.
 
 ## Security notes
 

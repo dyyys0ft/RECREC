@@ -28,6 +28,10 @@ export default {
         return await serveVideo(request, env, url,
           url.pathname.slice("/stream/".length));
       }
+      if (url.pathname.startsWith("/transcript/")) {
+        return await serveTranscript(request, env, url,
+          url.pathname.slice("/transcript/".length));
+      }
       return await serveWatch(request, env, url);
     } catch (error) {
       return new Response("Server error: " + (error && error.message ? error.message : error), {
@@ -361,6 +365,42 @@ async function serveWatch(request, env, url) {
   });
 }
 
+async function serveTranscript(request, env, url, keyPath) {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return new Response("Method not allowed", {
+      status: 405, headers: { "allow": "GET, HEAD" },
+    });
+  }
+  let key;
+  try { key = decodeURIComponent((keyPath || "").replace(/^\/+/, "")); }
+  catch { return new Response("Bad request", { status: 400 }); }
+  if (!key.startsWith(VIDEO_PREFIX) || key.length > 512) {
+    return new Response("Not found", { status: 404 });
+  }
+  const state = await loadState(env);
+  const record = state.videos[key];
+  if (record && (record.status === "disabled" || record.status === "deleted")) {
+    return new Response("Not found", { status: 404 });
+  }
+  const object = await env.BUCKET.get(key + ".json");
+  if (!object) {
+    return new Response(JSON.stringify({ error: "not-ready" }), {
+      status: 404,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+      },
+    });
+  }
+  return new Response(request.method === "HEAD" ? null : object.body, {
+    status: 200,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+    },
+  });
+}
+
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (c) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -423,7 +463,11 @@ main{max-width:1280px;margin:0 auto;padding:22px 24px 34px}
 .playerCard{background:#17171a;border:1px solid #27272c;border-radius:16px;overflow:hidden}
 video{display:block;width:100%;aspect-ratio:16/9;background:#000}
 .meta{padding:14px 16px 16px}
+.titleRow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 h1{font-size:17px;margin:0 0 4px;overflow-wrap:anywhere;font-weight:600}
+.copyTitle{border:1px solid #35353d;background:#1c1c20;color:#e8e8ee;border-radius:8px;
+  padding:5px 9px;font:500 11px inherit;cursor:pointer;flex:none}
+.copyTitle:hover{border-color:#55555f}
 .meta .line{display:flex;gap:8px;flex-wrap:wrap;color:#8a8a92;font-size:12px}
 .meta .line span.sep{opacity:.5}
 .meta p{margin:8px 0 0;color:#8a8a92;font-size:12px}
@@ -435,15 +479,20 @@ h1{font-size:17px;margin:0 0 4px;overflow-wrap:anywhere;font-weight:600}
   color:#9a9aa2;margin:0;font-weight:600}
 .pill{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;background:#12351f;
   color:#6ee7a0;padding:3px 8px;border-radius:999px}
-.transcript-box{padding:16px;overflow:auto;color:#b8b8c0;font-size:12.5px}
-.skeleton{display:grid;gap:8px;margin-top:14px}
-.skeleton i{display:block;height:9px;border-radius:999px;
-  background:linear-gradient(90deg,#232327,#2d2d33,#232327);background-size:200% 100%;
-  animation:shimmer 2.2s infinite}
-.skeleton i:nth-child(2){width:92%}
-.skeleton i:nth-child(3){width:84%}
-.skeleton i:nth-child(4){width:66%}
-@keyframes shimmer{to{background-position:-200% 0}}
+.transcript-search{padding:10px 12px;border-bottom:1px solid #27272c;flex:none}
+.transcript-search input{width:100%;padding:8px 10px;border-radius:8px;border:1px solid #35353d;
+  background:#1b1b1e;color:#f5f5f7;font:inherit;outline:none}
+.transcript-search input:focus{border-color:#22c55e}
+.transcript-box{padding:6px 16px 16px;overflow:auto;color:#b8b8c0;font-size:12.5px}
+.seg{display:grid;grid-template-columns:54px 1fr;gap:10px;padding:9px 0;
+  border-bottom:1px solid #222227;cursor:pointer}
+.seg:last-child{border-bottom:0}
+.seg:hover{background:#1c1c20}
+.seg time{color:#6ee7a0;font-size:10.5px;font-variant-numeric:tabular-nums;padding-top:2px}
+.seg p{margin:0;color:#c8c8d0;font-size:12.5px;line-height:1.55}
+.seg mark{background:#2f6b42;color:#eaffef;border-radius:3px;padding:0 1px}
+.transcript-empty{padding:24px 16px;color:#8a8a92;font-size:12.5px}
+.transcript-empty strong{display:block;color:#f5f5f7;font-size:13px;margin-bottom:4px}
 footer{text-align:center;color:#5f5f68;font-size:11px;margin-top:24px}
 @media(max-width:900px){.layout{grid-template-columns:1fr}
   .transcript{position:static;max-height:none}main{padding:16px}}
@@ -459,36 +508,147 @@ footer{text-align:center;color:#5f5f68;font-size:11px;margin-top:24px}
     <section class="playerCard">
       <video id="player" controls playsinline preload="metadata" src="${streamUrl}"></video>
       <div class="meta">
-        <h1>${safeTitle}</h1>
+        <div class="titleRow"><h1>${safeTitle}</h1>
+          <button class="copyTitle" id="copyTitle" type="button">Copiar enlace</button></div>
         <div class="line"><span>${viewLabel}</span><span class="sep">·</span>
           <span>${uploaded}</span><span class="sep">·</span><span>${size}</span></div>
         <p>Grabado con <strong>recrec</strong>.</p>
       </div>
     </section>
     <aside class="transcript">
-      <div class="transcript-head"><h2>Transcripción</h2><span class="pill">Pronto</span></div>
+      <div class="transcript-head"><h2>Transcripción</h2>
+        <span class="pill" id="transcriptPill">Pendiente</span></div>
+      <div class="transcript-search"><input id="transcriptSearch" type="search"
+        placeholder="Buscar palabra..." autocomplete="off"></div>
       <div class="transcript-box" id="transcript" data-transcript-key="${safeKey}"
         data-transcript-url="/transcript/${encodedKey}">
-        <p style="margin:0;color:#8a8a92">La transcripción aparecerá aquí.</p>
-        <div class="skeleton"><i></i><i></i><i></i><i></i></div>
+        <div class="transcript-empty"><strong>Transcripción pendiente</strong>
+          Aparecerá aquí cuando RECREC termine de transcribir el vídeo.</div>
       </div>
     </aside>
   </div>
   <footer>recrec · grabador de pantalla para Windows</footer>
 </main>
 <script>
-const copyButton = document.getElementById('copy');
-copyButton.addEventListener('click', async () => {
-  try {
-    await navigator.clipboard.writeText(location.href);
-    copyButton.textContent = 'Copiado';
-    setTimeout(() => { copyButton.textContent = 'Copiar enlace'; }, 1600);
-  } catch { prompt('Copia el enlace', location.href); }
-});
-// The transcript endpoint is not implemented yet. When it exists, read
-// "data-transcript-url" and fill #transcript. The player is already ready.
+const copyButtons = [document.getElementById('copy'), document.getElementById('copyTitle')];
+for (const copyButton of copyButtons) {
+  if (!copyButton) continue;
+  copyButton.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      copyButton.textContent = 'Copiado';
+      setTimeout(() => { copyButton.textContent = 'Copiar enlace'; }, 1600);
+    } catch { prompt('Copia el enlace', location.href); }
+  });
+}
+const player = document.getElementById('player');
 const transcriptBox = document.getElementById('transcript');
-// fetch(transcriptBox.dataset.transcriptUrl).then(...)
+const transcriptPill = document.getElementById('transcriptPill');
+const transcriptSearch = document.getElementById('transcriptSearch');
+let transcriptData = null;
+let pollTimer = null;
+let pollDeadline = 0;
+
+function fmtTime(ms) {
+  const total = Math.max(0, Math.floor(Number(ms) || 0));
+  const m = Math.floor(total / 60000);
+  const s = Math.floor((total % 60000) / 1000);
+  const cs = Math.floor((total % 1000) / 10);
+  return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0') + '.' +
+    String(cs).padStart(2, '0');
+}
+function escapeText(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+function highlight(text, query) {
+  const escaped = escapeText(text);
+  if (!query) return escaped;
+  const q = query.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&');
+  return escaped.replace(new RegExp('(' + q + ')', 'ig'), '<mark>$1</mark>');
+}
+function renderTranscript() {
+  if (!transcriptData) return;
+  const query = transcriptSearch.value.trim();
+  const segments = Array.isArray(transcriptData.segments) ? transcriptData.segments : [];
+  const words = Array.isArray(transcriptData.words) ? transcriptData.words : [];
+  let items = segments;
+  if (!items.length && words.length) {
+    items = [];
+    for (let i = 0; i < words.length; i += 12) {
+      const group = words.slice(i, i + 12);
+      items.push({ text: group.map(w => w.text).join(' '),
+        startMs: group[0].startMs, endMs: group[group.length - 1].endMs });
+    }
+  }
+  const visible = query
+    ? items.filter(item => String(item.text).toLowerCase().includes(query.toLowerCase()))
+    : items;
+  if (!visible.length) {
+    transcriptBox.innerHTML = '<div class="transcript-empty"><strong>Sin resultados</strong>' +
+      'No se encontró esa palabra en la transcripción.</div>';
+    return;
+  }
+  transcriptBox.innerHTML = visible.map(item => {
+    const start = Number(item.startMs) || 0;
+    return '<div class="seg" data-start="' + start + '" role="button" tabindex="0">' +
+      '<time>' + fmtTime(start) + '</time><p>' + highlight(item.text, query) +
+      '</p></div>';
+  }).join('');
+  transcriptBox.querySelectorAll('.seg').forEach(row => {
+    const seek = () => {
+      player.currentTime = (Number(row.dataset.start) || 0) / 1000;
+      player.play().catch(() => {});
+    };
+    row.addEventListener('click', seek);
+    row.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        seek();
+      }
+    });
+  });
+}
+function setTranscriptPill(text, ready) {
+  transcriptPill.textContent = text;
+  transcriptPill.style.background = ready ? '#12351f' : '#2a2a30';
+  transcriptPill.style.color = ready ? '#6ee7a0' : '#a8a8b0';
+}
+async function loadTranscript() {
+  try {
+    const res = await fetch(transcriptBox.dataset.transcriptUrl, { cache: 'no-store' });
+    if (res.status === 404) {
+      setTranscriptPill('Pendiente', false);
+      transcriptBox.innerHTML = '<div class="transcript-empty"><strong>Transcripción pendiente</strong>' +
+        'Aparecerá aquí cuando RECREC termine de transcribir el vídeo.</div>';
+      schedulePoll();
+      return;
+    }
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    transcriptData = await res.json();
+    setTranscriptPill('Listo', true);
+    renderTranscript();
+  } catch (error) {
+    setTranscriptPill('No disponible', false);
+    transcriptBox.innerHTML = '<div class="transcript-empty"><strong>No disponible</strong>' +
+      'No se pudo cargar la transcripción.</div>';
+  }
+}
+function schedulePoll() {
+  if (pollTimer) return;
+  if (!pollDeadline) pollDeadline = Date.now() + 10 * 60 * 1000;
+  pollTimer = setInterval(() => {
+    if (Date.now() > pollDeadline) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+      return;
+    }
+    loadTranscript();
+  }, 5000);
+}
+transcriptSearch.addEventListener('input', renderTranscript);
+loadTranscript();
 </script>
 </body></html>`;
 }

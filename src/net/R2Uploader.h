@@ -20,6 +20,7 @@ namespace recrec
     {
         bool ok = false;
         std::wstring url;
+        std::wstring key;
         std::wstring error;
     };
 

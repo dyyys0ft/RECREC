@@ -1,5 +1,5 @@
 ﻿#define AppName "recrec"
-#define AppVersion "1.0.22"
+#define AppVersion "1.0.23"
 #define AppPublisher "recrec"
 #define AppExe "recrec.exe"
 
@@ -9,10 +9,8 @@
 ;   - PAYLOAD: a tiny setup.exe plus a "payload" folder next to it. The setup
 ;     starts instantly and the big files are copied at install time.
 #ifdef PAYLOAD
-#define WhisperFlags "external ignoreversion recursesubdirs createallsubdirs"
 #define RuntimeFlags "external deleteafterinstall"
 #else
-#define WhisperFlags "ignoreversion recursesubdirs createallsubdirs"
 #define RuntimeFlags "deleteafterinstall"
 #endif
 
@@ -57,15 +55,8 @@ SetupIconFile=..\assets\logo.ico
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
-[CustomMessages]
-spanish.OptionalGroup=Componentes opcionales
-english.OptionalGroup=Optional components
-spanish.WhisperTask=Transcripción local con Whisper: convierte el audio en texto (66 MB)
-english.WhisperTask=Local transcription with Whisper: turns audio into text (66 MB)
-
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "whisper"; Description: "{cm:WhisperTask}"; GroupDescription: "{cm:OptionalGroup}"
 
 [Files]
 Source: "..\dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -76,11 +67,8 @@ Source: "..\dist\assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recurs
 ; Foundation. A local ffmpeg (if present) is still used as a fallback.
 Source: "..\dist\tools\*"; DestDir: "{app}\tools"; Excludes: "ffmpeg\*,ffmpeg\**"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "..\dist\README.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-; Whisper is optional: only copied when the task is ticked. Without it the
-; app shows "Audio to text" disabled.
-#ifndef PAYLOAD
-Source: "payload\whisper\*"; DestDir: "{app}\assets\whisper"; Flags: ignoreversion recursesubdirs createallsubdirs; Tasks: whisper
 ; Windows App Runtime prerequisite (only installed when missing).
+#ifndef PAYLOAD
 Source: "payload\WindowsAppRuntimeInstall-x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 #endif
 ; In PAYLOAD mode the big files stay outside the setup and are copied from the
@@ -107,64 +95,10 @@ Type: filesandordirs; Name: "{app}\assets"
 Type: filesandordirs; Name: "{app}\tools"
 
 [InstallDelete]
-; Upgrading with the Whisper task unticked removes the engine installed by a
-; previous version, so the app goes back to "Audio to text" disabled.
-Type: filesandordirs; Name: "{app}\assets\whisper"; Check: IsWhisperDisabled
+; Remove the old Whisper engine from previous versions. RECREC now uses Hex.
+Type: filesandordirs; Name: "{app}\assets\whisper"
 
 [Code]
-function IsWhisperDisabled(): Boolean;
-begin
-  Result := not WizardIsTaskSelected('whisper');
-end;
-
-#ifdef PAYLOAD
-// The payload build keeps whisper outside the setup; copy it here so the
-// installer stays tiny (and Windows Defender does not scan 130 MB to start).
-procedure CopyWhisperPayload();
-var
-  source, target: String;
-  rec: TFindRec;
-  copied: Integer;
-begin
-  source := ExpandConstant('{src}\payload\whisper');
-  target := ExpandConstant('{app}\assets\whisper');
-  Log('Payload: copying whisper from ' + source);
-  if not DirExists(source) then
-  begin
-    Log('Payload: whisper folder not found');
-    Exit;
-  end;
-
-  ForceDirectories(target);
-  copied := 0;
-  if FindFirst(source + '\*', rec) then
-  begin
-    try
-      repeat
-        if (rec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
-        begin
-          if CopyFile(source + '\' + rec.Name, target + '\' + rec.Name, False) then
-            Inc(copied);
-        end;
-      until not FindNext(rec);
-    finally
-      FindClose(rec);
-    end;
-  end;
-  Log('Payload: copied ' + IntToStr(copied) + ' whisper files');
-end;
-#endif
-
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-#ifdef PAYLOAD
-  if CurStep = ssInstall then
-  begin
-    if WizardIsTaskSelected('whisper') then
-      CopyWhisperPayload();
-  end;
-#endif
-end;
 
 function IsWindowsAppRuntime17Installed(): Boolean;
 var
@@ -186,6 +120,7 @@ begin
     end;
   end;
 end;
+
 
 
 

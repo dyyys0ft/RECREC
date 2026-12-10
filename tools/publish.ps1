@@ -68,11 +68,31 @@ if (-not $gh) {
 # Reuse the GitHub token stored by Git Credential Manager when there is no
 # GH_TOKEN in the environment.
 if (-not $env:GH_TOKEN -and -not $env:GITHUB_TOKEN) {
-    $env:GIT_TERMINAL_PROMPT = "0"
-    $credentialInput = "protocol=https`nhost=github.com`n`n"
-    $credentialLines = $credentialInput | git credential fill 2>$null
-    $token = ($credentialLines | Where-Object { $_ -match "^password=" }) -replace "^password=", ""
-    if ($token) { $env:GH_TOKEN = $token }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public class CredPublishHelper {
+  [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+  public static extern bool CredRead(string target, int type, int reservedFlag, out IntPtr credentialPtr);
+  [DllImport("advapi32.dll", SetLastError=true)]
+  public static extern void CredFree(IntPtr cred);
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+  public struct CREDENTIAL {
+    public uint Flags; public uint Type; public string TargetName; public string Comment;
+    public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
+    public uint CredentialBlobSize; public IntPtr CredentialBlob;
+    public uint Persist; public uint AttributeCount; public IntPtr Attributes;
+    public string TargetAlias; public string UserName;
+  }
+}
+'@
+    $ptr = [IntPtr]::Zero
+    if ([CredPublishHelper]::CredRead('git:https://github.com', 1, 0, [ref]$ptr)) {
+        $cred = [Runtime.InteropServices.Marshal]::PtrToStructure($ptr, [type][CredPublishHelper+CREDENTIAL])
+        $token = [Runtime.InteropServices.Marshal]::PtrToStringUni($cred.CredentialBlob, [int]($cred.CredentialBlobSize / 2))
+        [CredPublishHelper]::CredFree($ptr)
+        if ($token) { $env:GH_TOKEN = $token }
+    }
 }
 if (-not $env:GH_TOKEN -and -not $env:GITHUB_TOKEN) {
     throw "No GitHub token. Set GH_TOKEN, or sign in once with: gh auth login"

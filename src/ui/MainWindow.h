@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <deque>
+#include <map>
 #include <atomic>
 #include <memory>
 #include <vector>
@@ -54,6 +55,7 @@ namespace recrec
         void CopyLastCloudLink();
         void OpenAdminPanel();
         void ScheduleUploadBanner();
+        void UploadTranscriptFor(std::wstring const& videoPath);
         void ShowUploadBanner();
         void HideUploadBanner();
         void CreateCloudSite();
@@ -129,6 +131,8 @@ namespace recrec
         bool m_adminAuthBusy = false;
         bool m_cloudSetupBusy = false;
         std::wstring m_lastCloudLink;
+        std::map<std::wstring, std::wstring> m_cloudKeys;
+        std::map<std::wstring, std::wstring> m_pendingTranscripts;
         bool m_uploading = false;
         std::deque<std::wstring> m_uploadQueue;
         std::atomic<int> m_lastUploadPercent{ -1 };

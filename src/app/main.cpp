@@ -13,7 +13,8 @@ namespace
 {
     // Hidden command used by the automated tests and by support:
     //   recrec.exe --transcribe "video.mp4" [--lang es|en]
-    // It writes <video>.txt next to the input and exits with 0 on success.
+    // It writes <video>.txt and <video>.json next to the input and exits
+    // with 0 on success.
     int RunTranscribeCommand(int argc, wchar_t** argv)
     {
         if (argc < 3)
@@ -29,8 +30,7 @@ namespace
 
         auto engine = recrec::FindTranscriptionEngine();
         recrec::Log(L"CLI: transcribe " + input +
-            L" whisper=" + engine.whisper + L" model=" + engine.model +
-            L" ffmpeg=" + engine.ffmpeg);
+            L" hex=" + engine.hex + L" ffmpeg=" + engine.ffmpeg);
         if (!engine.IsReady())
         {
             recrec::Log(L"CLI: transcription engine not installed");
@@ -38,14 +38,16 @@ namespace
         }
 
         std::wstring text;
+        std::wstring json;
         std::wstring error;
-        if (!recrec::TranscribeFile(engine, input, language, L"", text, error))
+        if (!recrec::TranscribeFile(engine, input, language, L"", {},
+                text, json, error))
         {
             recrec::Log(L"CLI: transcription failed: " + error);
             return 1;
         }
 
-        recrec::Log(L"CLI: transcription saved " + text);
+        recrec::Log(L"CLI: transcription saved " + text + L" and " + json);
         return 0;
     }
 }

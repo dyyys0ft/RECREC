@@ -1,28 +1,37 @@
 #include "app/Transcriber.h"
 
+#include "app/Localization.h"
 #include "util/Log.h"
 
 #include <windows.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <winhttp.h>
+#include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/base.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <memory>
 #include <sstream>
+#include <string>
+#include <thread>
 #include <vector>
 
-using namespace winrt;
+using namespace winrt::Windows::Data::Json;
 
 namespace recrec
 {
     namespace
     {
-        // whisper.cpp wants 16 kHz mono PCM.
         constexpr uint32_t kTranscribeRate = 16000;
 
         std::wstring Environment(std::wstring const& name)
@@ -62,10 +71,9 @@ namespace recrec
             PROCESS_INFORMATION process{};
             std::wstring command = commandLine;
             if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
-                    CREATE_NO_WINDOW | creationFlags, nullptr, nullptr, &startup, &process))
-            {
+                    CREATE_NO_WINDOW | creationFlags, nullptr, nullptr, &startup,
+                    &process))
                 return false;
-            }
 
             WaitForSingleObject(process.hProcess, INFINITE);
             GetExitCodeProcess(process.hProcess, &exitCode);
@@ -74,51 +82,20 @@ namespace recrec
             return true;
         }
 
-        std::wstring FindModel(std::filesystem::path const& folder)
-        {
-            std::error_code error;
-            if (!std::filesystem::exists(folder, error))
-                return {};
-
-            // Prefer the models that fit this class of laptop, then any ggml.
-            static wchar_t const* preferred[] = {
-                L"ggml-base-q5_1.bin", L"ggml-base.bin", L"ggml-small.bin",
-                L"ggml-tiny-q5_1.bin", L"ggml-tiny.bin"
-            };
-            for (auto name : preferred)
-            {
-                auto candidate = folder / name;
-                if (std::filesystem::exists(candidate, error))
-                    return candidate.wstring();
-            }
-
-            for (auto const& entry : std::filesystem::directory_iterator(folder, error))
-            {
-                if (!entry.is_regular_file(error))
-                    continue;
-                auto name = entry.path().filename().wstring();
-                if (name.rfind(L"ggml-", 0) == 0 &&
-                    entry.path().extension() == L".bin")
-                {
-                    return entry.path().wstring();
-                }
-            }
-            return {};
-        }
-
         // ------------------------------------------------------------------
         // Audio extraction
         // ------------------------------------------------------------------
 
-        bool WriteWav(std::wstring const& path, std::vector<int16_t> const& samples,
-            uint32_t rate)
+        bool WriteWav(std::wstring const& path,
+            std::vector<int16_t> const& samples, uint32_t rate)
         {
             std::ofstream file(std::filesystem::path(path),
                 std::ios::binary | std::ios::trunc);
             if (!file)
                 return false;
 
-            auto dataSize = static_cast<uint32_t>(samples.size() * sizeof(int16_t));
+            auto dataSize = static_cast<uint32_t>(
+                samples.size() * sizeof(int16_t));
             uint32_t riffSize = 36 + dataSize;
             uint32_t fmtSize = 16;
             uint16_t format = WAVE_FORMAT_PCM;
@@ -141,7 +118,8 @@ namespace recrec
             file.write("data", 4);
             file.write(reinterpret_cast<char const*>(&dataSize), 4);
             if (dataSize)
-                file.write(reinterpret_cast<char const*>(samples.data()), dataSize);
+                file.write(reinterpret_cast<char const*>(samples.data()),
+                    dataSize);
             return file.good();
         }
 
@@ -151,10 +129,8 @@ namespace recrec
             return static_cast<int16_t>(std::clamp(scaled, -32768, 32767));
         }
 
-        // Converts float mono samples to 16 kHz. The box filter keeps aliasing
-        // in check when downsampling; the Media Foundation resampler is used
-        // whenever it is available, so this is only a safety net.
-        std::vector<int16_t> ResampleTo16k(std::vector<float> const& input, uint32_t rate)
+        std::vector<int16_t> ResampleTo16k(std::vector<float> const& input,
+            uint32_t rate)
         {
             std::vector<int16_t> output;
             if (input.empty() || rate == 0)
@@ -185,10 +161,8 @@ namespace recrec
             return output;
         }
 
-        // Decodes any format Media Foundation understands (MP4/MOV/AVI/AAC/MP3/
-        // WAV/WMA...) to 16 kHz mono PCM. This is what makes the bundled
-        // ffmpeg unnecessary.
-        bool ExtractWithMediaFoundation(std::wstring const& input, std::wstring const& wave)
+        bool ExtractWithMediaFoundation(std::wstring const& input,
+            std::wstring const& wave)
         {
             auto started = SUCCEEDED(MFStartup(MF_VERSION));
             auto finish = [started](bool ok)
@@ -198,32 +172,34 @@ namespace recrec
                 return ok;
             };
 
-            com_ptr<IMFSourceReader> reader;
-            if (FAILED(MFCreateSourceReaderFromURL(input.c_str(), nullptr, reader.put())))
+            winrt::com_ptr<IMFSourceReader> reader;
+            if (FAILED(MFCreateSourceReaderFromURL(input.c_str(), nullptr,
+                    reader.put())))
             {
                 Log(L"Transcribe: Media Foundation cannot open the file");
                 return finish(false);
             }
 
             reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
-            if (FAILED(reader->SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE)))
+            if (FAILED(reader->SetStreamSelection(
+                    MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE)))
             {
                 Log(L"Transcribe: the file has no audio stream");
                 return finish(false);
             }
 
-            // Ask for exactly what whisper needs; Media Foundation inserts its
-            // resampler and channel mixer when the source differs.
-            com_ptr<IMFMediaType> requested;
+            winrt::com_ptr<IMFMediaType> requested;
             if (FAILED(MFCreateMediaType(requested.put())))
                 return finish(false);
             requested->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
             requested->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
             requested->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-            requested->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, kTranscribeRate);
+            requested->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND,
+                kTranscribeRate);
             requested->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 1);
             if (FAILED(reader->SetCurrentMediaType(
-                    MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, requested.get())))
+                    MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr,
+                    requested.get())))
             {
                 Log(L"Transcribe: Media Foundation rejected the output format");
                 return finish(false);
@@ -232,7 +208,7 @@ namespace recrec
             auto readFormat = [&reader](uint32_t& rate, uint32_t& channels,
                 uint32_t& bits, bool& isFloat) -> bool
             {
-                com_ptr<IMFMediaType> current;
+                winrt::com_ptr<IMFMediaType> current;
                 if (FAILED(reader->GetCurrentMediaType(
                         MF_SOURCE_READER_FIRST_AUDIO_STREAM, current.put())))
                     return false;
@@ -259,9 +235,9 @@ namespace recrec
             for (;;)
             {
                 DWORD flags = 0;
-                com_ptr<IMFSample> sample;
-                if (FAILED(reader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0,
-                        nullptr, &flags, nullptr, sample.put())))
+                winrt::com_ptr<IMFSample> sample;
+                if (FAILED(reader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM,
+                        0, nullptr, &flags, nullptr, sample.put())))
                 {
                     Log(L"Transcribe: read failed");
                     return finish(false);
@@ -276,7 +252,7 @@ namespace recrec
                 if (!sample)
                     continue;
 
-                com_ptr<IMFMediaBuffer> buffer;
+                winrt::com_ptr<IMFMediaBuffer> buffer;
                 if (FAILED(sample->ConvertToContiguousBuffer(buffer.put())))
                     continue;
 
@@ -323,7 +299,8 @@ namespace recrec
             }
 
             Log(L"Transcribe: extracted " +
-                std::to_wstring(samples.size() / kTranscribeRate) + L" s with Media Foundation");
+                std::to_wstring(samples.size() / kTranscribeRate) +
+                L" s with Media Foundation");
             return finish(WriteWav(wave, samples, kTranscribeRate));
         }
 
@@ -337,88 +314,566 @@ namespace recrec
             return RunProcess(command, exitCode) && exitCode == 0 &&
                 std::filesystem::exists(wave);
         }
-    }
 
-    std::wstring WhisperFolder()
-    {
-        auto local = Environment(L"LOCALAPPDATA");
-        if (local.empty())
+        // ------------------------------------------------------------------
+        // Hex service
+        // ------------------------------------------------------------------
+
+        std::wstring FindHex()
+        {
+            for (auto name : { L"hex.com", L"hex.exe" })
+            {
+                auto found = FindOnPath(name);
+                if (!found.empty())
+                    return found;
+            }
+
+            auto appData = Environment(L"APPDATA");
+            if (!appData.empty())
+            {
+                auto candidate = std::filesystem::path(appData) / L"hex" /
+                    L"bin" / L"hex.com";
+                std::error_code error;
+                if (std::filesystem::exists(candidate, error))
+                    return candidate.wstring();
+            }
+
+            auto local = Environment(L"LOCALAPPDATA");
+            if (!local.empty())
+            {
+                for (auto const& candidate : {
+                    std::filesystem::path(local) / L"Programs" / L"Hex" /
+                        L"hex.exe",
+                    std::filesystem::path(local) / L"Programs" / L"hex" /
+                        L"hex.exe" })
+                {
+                    std::error_code error;
+                    if (std::filesystem::exists(candidate, error))
+                        return candidate.wstring();
+                }
+            }
             return {};
-        return (std::filesystem::path(local) / L"Recrec" / L"whisper").wstring();
+        }
+
+        std::wstring FindFfmpeg()
+        {
+            auto executable = ExecutableFolder();
+            if (!executable.empty())
+            {
+                for (auto const& candidate : {
+                    std::filesystem::path(executable) / L"tools" / L"ffmpeg" /
+                        L"ffmpeg.exe",
+                    std::filesystem::path(executable) / L"tools" / L"ffmpeg" /
+                        L"bin" / L"ffmpeg.exe" })
+                {
+                    std::error_code error;
+                    if (std::filesystem::exists(candidate, error))
+                        return candidate.wstring();
+                }
+            }
+
+            auto found = FindOnPath(L"ffmpeg.exe");
+            if (!found.empty())
+                return found;
+
+            auto local = Environment(L"LOCALAPPDATA");
+            if (!local.empty())
+            {
+                auto candidate = std::filesystem::path(local) /
+                    L"Microsoft" / L"WinGet" / L"Links" / L"ffmpeg.exe";
+                std::error_code error;
+                if (std::filesystem::exists(candidate, error))
+                    return candidate.wstring();
+            }
+            return {};
+        }
+
+        struct HandleCloser
+        {
+            void operator()(HANDLE handle) const
+            {
+                if (handle && handle != INVALID_HANDLE_VALUE)
+                    CloseHandle(handle);
+            }
+        };
+
+        using Handle = std::unique_ptr<void, HandleCloser>;
+
+        struct HexService
+        {
+            HANDLE process = nullptr;
+            HANDLE thread = nullptr;
+            HANDLE stdinWrite = nullptr;
+            HANDLE stdoutRead = nullptr;
+            std::wstring url;
+            std::wstring token;
+            DWORD servicePid = 0;
+
+            ~HexService()
+            {
+                if (servicePid)
+                {
+                    auto service = OpenProcess(PROCESS_TERMINATE, FALSE,
+                        servicePid);
+                    if (service)
+                    {
+                        TerminateProcess(service, 0);
+                        CloseHandle(service);
+                    }
+                    servicePid = 0;
+                }
+                if (process)
+                {
+                    TerminateProcess(process, 0);
+                    CloseHandle(process);
+                    process = nullptr;
+                }
+                if (thread)
+                {
+                    CloseHandle(thread);
+                    thread = nullptr;
+                }
+                if (stdinWrite)
+                {
+                    CloseHandle(stdinWrite);
+                    stdinWrite = nullptr;
+                }
+                if (stdoutRead)
+                {
+                    CloseHandle(stdoutRead);
+                    stdoutRead = nullptr;
+                }
+            }
+        };
+
+        bool StartHexService(std::wstring const& hex, HexService& service,
+            std::wstring& error)
+        {
+            SECURITY_ATTRIBUTES attributes{};
+            attributes.nLength = sizeof(attributes);
+            attributes.bInheritHandle = TRUE;
+
+            HANDLE stdinRead = nullptr;
+            HANDLE stdoutWrite = nullptr;
+            HANDLE stdinWrite = nullptr;
+            HANDLE stdoutRead = nullptr;
+            if (!CreatePipe(&stdinRead, &stdinWrite, &attributes, 0) ||
+                !SetHandleInformation(stdinWrite, HANDLE_FLAG_INHERIT, 0) ||
+                !CreatePipe(&stdoutRead, &stdoutWrite, &attributes, 0) ||
+                !SetHandleInformation(stdoutRead, HANDLE_FLAG_INHERIT, 0))
+            {
+                error = L"No se pudo preparar la salida de Hex";
+                if (stdinRead)
+                    CloseHandle(stdinRead);
+                if (stdinWrite)
+                    CloseHandle(stdinWrite);
+                if (stdoutRead)
+                    CloseHandle(stdoutRead);
+                if (stdoutWrite)
+                    CloseHandle(stdoutWrite);
+                return false;
+            }
+
+            HANDLE nul = CreateFileW(L"NUL", GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE, &attributes, OPEN_EXISTING,
+                0, nullptr);
+
+            STARTUPINFOW startup{};
+            startup.cb = sizeof(startup);
+            startup.dwFlags = STARTF_USESTDHANDLES;
+            startup.hStdInput = stdinRead;
+            startup.hStdOutput = stdoutWrite;
+            startup.hStdError = nul != INVALID_HANDLE_VALUE ? nul : stdoutWrite;
+
+            PROCESS_INFORMATION process{};
+            std::wstring command = Quote(hex) + L" service --embedded";
+            auto ok = CreateProcessW(hex.c_str(), command.data(), nullptr,
+                nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup,
+                &process);
+            CloseHandle(stdinRead);
+            CloseHandle(stdoutWrite);
+            if (nul != INVALID_HANDLE_VALUE)
+                CloseHandle(nul);
+
+            if (!ok)
+            {
+                error = L"No se pudo iniciar Hex";
+                CloseHandle(stdinWrite);
+                CloseHandle(stdoutRead);
+                return false;
+            }
+
+            service.process = process.hProcess;
+            service.thread = process.hThread;
+            service.stdinWrite = stdinWrite;
+            service.stdoutRead = stdoutRead;
+
+            std::string ready;
+            auto deadline = GetTickCount64() + 30000;
+            while (GetTickCount64() < deadline)
+            {
+                DWORD available = 0;
+                if (!PeekNamedPipe(stdoutRead, nullptr, 0, nullptr, &available,
+                        nullptr))
+                    break;
+                if (available > 0)
+                {
+                    char buffer[4096];
+                    DWORD read = 0;
+                    if (ReadFile(stdoutRead, buffer,
+                            std::min<DWORD>(available, sizeof(buffer)), &read,
+                            nullptr) &&
+                        read > 0)
+                    {
+                        ready.append(buffer, read);
+                        auto newline = ready.find('\n');
+                        if (newline != std::string::npos)
+                        {
+                            ready.resize(newline);
+                            break;
+                        }
+                    }
+                }
+                else
+                {
+                    Sleep(50);
+                }
+            }
+
+            if (ready.empty())
+            {
+                error = L"Hex no respondió al iniciar el servicio";
+                return false;
+            }
+
+            try
+            {
+                auto object = JsonObject::Parse(winrt::to_hstring(ready));
+                service.url = object.GetNamedString(L"url").c_str();
+                service.token = object.GetNamedString(L"token").c_str();
+                service.servicePid = static_cast<DWORD>(
+                    object.GetNamedNumber(L"pid", 0));
+            }
+            catch (...)
+            {
+                error = L"Hex devolvió una respuesta inesperada";
+                return false;
+            }
+
+            if (service.url.empty() || service.token.empty())
+            {
+                error = L"Hex no devolvió la URL del servicio";
+                return false;
+            }
+            return true;
+        }
+
+        bool EnsureTimestamps(std::wstring const& hex)
+        {
+            DWORD exitCode = 1;
+            auto command = Quote(hex) + L" labs on api-timestamps";
+            return RunProcess(command, exitCode) && exitCode == 0;
+        }
+
+        // ------------------------------------------------------------------
+        // HTTP to the local Hex service
+        // ------------------------------------------------------------------
+
+        struct HttpResult
+        {
+            int status = 0;
+            std::string body;
+        };
+
+        std::wstring HttpError(std::wstring const& prefix)
+        {
+            auto code = GetLastError();
+            wchar_t* buffer = nullptr;
+            auto size = FormatMessageW(
+                FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                    FORMAT_MESSAGE_IGNORE_INSERTS,
+                nullptr, code, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
+                reinterpret_cast<LPWSTR>(&buffer), 0, nullptr);
+            std::wstring message = prefix;
+            if (size && buffer)
+            {
+                message += L": ";
+                message.append(buffer, size);
+                LocalFree(buffer);
+            }
+            return message;
+        }
+
+        bool HttpRequest(std::wstring const& method, std::wstring const& url,
+            std::wstring const& token, std::string const& body,
+            std::string const& contentType, DWORD receiveTimeout,
+            HttpResult& result, std::wstring& error)
+        {
+            URL_COMPONENTS components{};
+            components.dwStructSize = sizeof(components);
+            components.dwSchemeLength = static_cast<DWORD>(-1);
+            components.dwHostNameLength = static_cast<DWORD>(-1);
+            components.dwUrlPathLength = static_cast<DWORD>(-1);
+            components.dwExtraInfoLength = static_cast<DWORD>(-1);
+            if (!WinHttpCrackUrl(url.c_str(), 0, 0, &components))
+            {
+                error = HttpError(L"No se pudo interpretar la URL de Hex");
+                return false;
+            }
+
+            std::wstring host(components.lpszHostName,
+                components.dwHostNameLength);
+            std::wstring path(components.lpszUrlPath,
+                components.dwUrlPathLength);
+            if (components.lpszExtraInfo && components.dwExtraInfoLength)
+                path.append(components.lpszExtraInfo,
+                    components.dwExtraInfoLength);
+            if (path.empty())
+                path = L"/";
+
+            std::unique_ptr<void, HandleCloser> session(
+                WinHttpOpen(L"recrec/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+            if (!session)
+            {
+                error = HttpError(L"No se pudo iniciar WinHTTP");
+                return false;
+            }
+            WinHttpSetTimeouts(session.get(), 15000, 15000, 60000,
+                receiveTimeout);
+
+            std::unique_ptr<void, HandleCloser> connection(
+                WinHttpConnect(session.get(), host.c_str(), components.nPort,
+                    0));
+            if (!connection)
+            {
+                error = HttpError(L"No se pudo conectar con Hex");
+                return false;
+            }
+
+            DWORD flags = components.nScheme == INTERNET_SCHEME_HTTPS
+                ? WINHTTP_FLAG_SECURE : 0;
+            std::unique_ptr<void, HandleCloser> request(
+                WinHttpOpenRequest(connection.get(), method.c_str(),
+                    path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                    WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
+            if (!request)
+            {
+                error = HttpError(L"No se pudo crear la petición a Hex");
+                return false;
+            }
+
+            std::wstring headers =
+                L"User-Agent: recrec/1.0\r\nAccept: application/json\r\n";
+            if (!token.empty())
+                headers += L"Authorization: Bearer " + token + L"\r\n";
+            if (!contentType.empty())
+                headers += L"Content-Type: " + std::wstring(
+                    contentType.begin(), contentType.end()) + L"\r\n";
+
+            void* data = body.empty()
+                ? WINHTTP_NO_REQUEST_DATA
+                : const_cast<char*>(body.data());
+            if (!WinHttpSendRequest(request.get(), headers.c_str(),
+                    static_cast<DWORD>(-1), data,
+                    static_cast<DWORD>(body.size()),
+                    static_cast<DWORD>(body.size()), 0))
+            {
+                error = HttpError(L"No se pudo enviar la petición a Hex");
+                return false;
+            }
+
+            if (!WinHttpReceiveResponse(request.get(), nullptr))
+            {
+                error = HttpError(L"Hex no respondió");
+                return false;
+            }
+
+            DWORD status = 0;
+            DWORD statusSize = sizeof(status);
+            if (!WinHttpQueryHeaders(request.get(),
+                    WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                    WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize,
+                    WINHTTP_NO_HEADER_INDEX))
+            {
+                error = HttpError(L"No se pudo leer el estado de Hex");
+                return false;
+            }
+            result.status = static_cast<int>(status);
+
+            for (;;)
+            {
+                DWORD available = 0;
+                if (!WinHttpQueryDataAvailable(request.get(), &available) ||
+                    available == 0)
+                    break;
+                std::string chunk(available, '\0');
+                DWORD read = 0;
+                if (!WinHttpReadData(request.get(), chunk.data(), available,
+                        &read) || read == 0)
+                    break;
+                chunk.resize(read);
+                result.body += chunk;
+            }
+            return true;
+        }
+
+        bool GetModels(HexService const& service, JsonArray& models,
+            std::wstring& error)
+        {
+            HttpResult http;
+            if (!HttpRequest(L"GET", service.url + L"/models", service.token,
+                    "", "", 30000, http, error))
+                return false;
+            if (http.status != 200)
+            {
+                error = L"Hex no pudo listar los modelos";
+                return false;
+            }
+            try
+            {
+                models = JsonArray::Parse(winrt::to_hstring(http.body));
+                return true;
+            }
+            catch (...)
+            {
+                error = L"Hex devolvió una lista de modelos inválida";
+                return false;
+            }
+        }
+
+        bool ModelInstalled(JsonArray const& models, std::wstring const& id)
+        {
+            for (uint32_t i = 0; i < models.Size(); ++i)
+            {
+                try
+                {
+                    auto model = models.GetObjectAt(i);
+                    if (model.GetNamedString(L"id").c_str() == id)
+                        return model.GetNamedBoolean(L"installed", false);
+                }
+                catch (...)
+                {
+                }
+            }
+            return false;
+        }
+
+        bool PrepareModel(HexService const& service, std::wstring const& id,
+            TranscriptionProgress const& progress, std::wstring& error)
+        {
+            if (progress)
+                progress(Tr(L"Downloading the Hex speech model...",
+                    L"Descargando el modelo de voz de Hex..."));
+            HttpResult http;
+            auto url = service.url + L"/models/" + id + L"/prepare";
+            if (!HttpRequest(L"POST", url, service.token, "", "", 900000, http,
+                    error))
+                return false;
+            if (http.status < 200 || http.status >= 300)
+            {
+                error = L"Hex no pudo preparar el modelo " + id;
+                return false;
+            }
+            return true;
+        }
+
+        std::wstring PickModel(JsonArray const& models,
+            std::wstring const& language, std::wstring& error)
+        {
+            auto preferred = language == L"es"
+                ? std::wstring(L"parakeet_v3")
+                : std::wstring(L"parakeet_unified_en");
+            if (ModelInstalled(models, preferred))
+                return preferred;
+            if (language == L"es" && ModelInstalled(models, L"parakeet_v3"))
+                return L"parakeet_v3";
+            if (language != L"es" &&
+                ModelInstalled(models, L"parakeet_unified_en"))
+                return L"parakeet_unified_en";
+            error = preferred;
+            return {};
+        }
+
+        // ------------------------------------------------------------------
+        // Transcript output
+        // ------------------------------------------------------------------
+
+        std::string Narrow(std::wstring const& text)
+        {
+            if (text.empty())
+                return {};
+            auto size = WideCharToMultiByte(CP_UTF8, 0, text.c_str(),
+                static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+            if (size <= 0)
+                return {};
+            std::string out(static_cast<size_t>(size), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, text.c_str(),
+                static_cast<int>(text.size()), out.data(), size, nullptr,
+                nullptr);
+            return out;
+        }
+
+        std::wstring Timestamp(int64_t ms)
+        {
+            if (ms < 0)
+                ms = 0;
+            auto totalSeconds = ms / 1000;
+            auto millis = ms % 1000;
+            auto seconds = totalSeconds % 60;
+            auto minutes = (totalSeconds / 60) % 60;
+            auto hours = totalSeconds / 3600;
+            wchar_t buffer[32]{};
+            if (hours > 0)
+                swprintf_s(buffer, L"%lld:%02lld:%02lld.%03lld",
+                    static_cast<long long>(hours),
+                    static_cast<long long>(minutes),
+                    static_cast<long long>(seconds),
+                    static_cast<long long>(millis));
+            else
+                swprintf_s(buffer, L"%02lld:%02lld.%03lld",
+                    static_cast<long long>(minutes),
+                    static_cast<long long>(seconds),
+                    static_cast<long long>(millis));
+            return buffer;
+        }
+
+        std::wstring BuildText(JsonObject const& response)
+        {
+            std::wstring text;
+            try
+            {
+                if (response.HasKey(L"segments"))
+                {
+                    auto segments = response.GetNamedArray(L"segments");
+                    for (uint32_t i = 0; i < segments.Size(); ++i)
+                    {
+                        auto segment = segments.GetObjectAt(i);
+                        auto start = static_cast<int64_t>(
+                            segment.GetNamedNumber(L"startMs", 0));
+                        auto body = segment.GetNamedString(L"text").c_str();
+                        text += L"[" + Timestamp(start) + L"] " + body + L"\n";
+                    }
+                }
+                if (text.empty())
+                {
+                    text = response.GetNamedString(L"transcript").c_str();
+                    if (!text.empty())
+                        text += L"\n";
+                }
+            }
+            catch (...)
+            {
+            }
+            return text;
+        }
     }
 
     TranscriptionEngine FindTranscriptionEngine()
     {
         TranscriptionEngine engine;
-
-        auto executable = ExecutableFolder();
-
-        // Optional: only needed for formats Media Foundation cannot decode.
-        if (!executable.empty())
-        {
-            for (auto const& candidate : {
-                std::filesystem::path(executable) / L"tools" / L"ffmpeg" / L"ffmpeg.exe",
-                std::filesystem::path(executable) / L"tools" / L"ffmpeg" / L"bin" / L"ffmpeg.exe" })
-            {
-                std::error_code error;
-                if (std::filesystem::exists(candidate, error))
-                {
-                    engine.ffmpeg = candidate.wstring();
-                    break;
-                }
-            }
-        }
-
-        if (engine.ffmpeg.empty())
-            engine.ffmpeg = FindOnPath(L"ffmpeg.exe");
-        if (engine.ffmpeg.empty())
-        {
-            auto links = Environment(L"LOCALAPPDATA");
-            if (!links.empty())
-            {
-                auto candidate = std::filesystem::path(links) /
-                    L"Microsoft" / L"WinGet" / L"Links" / L"ffmpeg.exe";
-                std::error_code error;
-                if (std::filesystem::exists(candidate, error))
-                    engine.ffmpeg = candidate.wstring();
-            }
-        }
-
-        std::vector<std::filesystem::path> folders;
-        auto local = WhisperFolder();
-        if (!local.empty())
-            folders.emplace_back(local);
-
-        if (!executable.empty())
-            folders.emplace_back(std::filesystem::path(executable) / L"assets" / L"whisper");
-
-        std::error_code error;
-        for (auto const& folder : folders)
-        {
-            if (!std::filesystem::exists(folder, error))
-                continue;
-
-            for (auto name : { L"whisper-cli.exe", L"main.exe" })
-            {
-                auto candidate = folder / name;
-                if (std::filesystem::exists(candidate, error))
-                {
-                    engine.whisper = candidate.wstring();
-                    break;
-                }
-            }
-            if (!engine.whisper.empty())
-            {
-                engine.model = FindModel(folder);
-                if (!engine.model.empty())
-                    break;
-                engine.whisper.clear();
-            }
-        }
-
-        if (engine.whisper.empty())
-            engine.whisper = FindOnPath(L"whisper-cli.exe");
-
+        engine.hex = FindHex();
+        engine.ffmpeg = FindFfmpeg();
         return engine;
     }
 
@@ -427,94 +882,190 @@ namespace recrec
         std::wstring const& input,
         std::wstring const& language,
         std::wstring const& outputFolder,
+        TranscriptionProgress const& progress,
         std::wstring& textPath,
+        std::wstring& jsonPath,
         std::wstring& error)
     {
         textPath.clear();
+        jsonPath.clear();
         error.clear();
 
         if (!engine.IsReady())
         {
-            error = L"The local transcription engine is not installed.";
+            error = Tr(L"Hex is not installed.",
+                L"Hex no está instalado.");
             return false;
         }
         if (!std::filesystem::exists(input))
         {
-            error = L"The selected file does not exist.";
+            error = Tr(L"The selected file does not exist.",
+                L"El archivo seleccionado no existe.");
             return false;
         }
 
         auto temporary = std::filesystem::temp_directory_path() /
-            (L"recrec-transcribe-" + std::to_wstring(GetCurrentProcessId()));
+            (L"recrec-hex-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+                std::to_wstring(GetTickCount64()));
         std::error_code fsError;
         std::filesystem::create_directories(temporary, fsError);
 
         auto wave = temporary / L"audio.wav";
-        auto base = temporary / L"text";
 
+        if (progress)
+            progress(Tr(L"Extracting audio...", L"Extrayendo audio..."));
         Log(L"Transcribe: extracting audio");
         auto extracted = ExtractWithMediaFoundation(input, wave.wstring());
         if (!extracted && !engine.ffmpeg.empty())
         {
-            // Formats the Windows decoders do not handle (FLAC, OGG, Opus...)
-            // when the user has ffmpeg installed.
             Log(L"Transcribe: falling back to ffmpeg");
             std::filesystem::remove(wave, fsError);
-            extracted = ExtractWithFfmpeg(engine.ffmpeg, input, wave.wstring());
+            extracted = ExtractWithFfmpeg(engine.ffmpeg, input,
+                wave.wstring());
         }
         if (!extracted)
         {
-            error = L"This file could not be decoded. Try an MP4, MOV, AVI, MP3 or WAV file.";
+            error = Tr(L"This file could not be decoded. Try an MP4, MOV, AVI, MP3 or WAV file.",
+                L"No se pudo decodificar este archivo. Prueba con MP4, MOV, AVI, MP3 o WAV.");
             std::filesystem::remove_all(temporary, fsError);
             return false;
         }
 
-        auto whisperCommand = Quote(engine.whisper) +
-            L" -m " + Quote(engine.model) +
-            L" -f " + Quote(wave.wstring()) +
-            L" -l " + (language == L"en" ? L"en" : L"es") +
-            L" -otxt -of " + Quote(base.wstring()) + L" -nt -t 2";
-        Log(L"Transcribe: running whisper");
-        DWORD exitCode = 1;
-        if (!RunProcess(whisperCommand, exitCode, BELOW_NORMAL_PRIORITY_CLASS) || exitCode != 0)
+        if (!EnsureTimestamps(engine.hex))
+            Log(L"Transcribe: could not enable Hex api-timestamps");
+
+        HexService service;
+        if (!StartHexService(engine.hex, service, error))
         {
-            error = L"whisper.cpp could not transcribe this file.";
             std::filesystem::remove_all(temporary, fsError);
             return false;
         }
 
-        auto generated = base.wstring() + L".txt";
-        if (!std::filesystem::exists(generated))
+        JsonArray models{ nullptr };
+        if (!GetModels(service, models, error))
         {
-            error = L"whisper.cpp did not produce a text file.";
             std::filesystem::remove_all(temporary, fsError);
             return false;
         }
+
+        auto lang = language == L"es" ? L"es" : L"en";
+        auto model = PickModel(models, lang, error);
+        if (model.empty())
+        {
+            auto missing = error;
+            if (!PrepareModel(service, missing, progress, error))
+            {
+                std::filesystem::remove_all(temporary, fsError);
+                return false;
+            }
+            model = missing;
+        }
+
+        if (progress)
+            progress(Tr(L"Transcribing with Hex...",
+                L"Transcribiendo con Hex..."));
+        Log(L"Transcribe: running Hex model " + model + L" (" + lang + L")");
+
+        std::ifstream wavFile(wave, std::ios::binary);
+        std::string wav((std::istreambuf_iterator<char>(wavFile)),
+            std::istreambuf_iterator<char>());
+        if (wav.empty())
+        {
+            error = Tr(L"The extracted audio is empty.",
+                L"El audio extraído está vacío.");
+            std::filesystem::remove_all(temporary, fsError);
+            return false;
+        }
+
+        auto url = service.url + L"/transcriptions?timestamps=word&model=" +
+            model + L"&language=" + lang;
+        HttpResult http;
+        if (!HttpRequest(L"POST", url, service.token, wav, "audio/wav",
+                1800000, http, error))
+        {
+            std::filesystem::remove_all(temporary, fsError);
+            return false;
+        }
+
+        if (http.status < 200 || http.status >= 300)
+        {
+            error = Tr(L"Hex could not transcribe this audio (HTTP ",
+                L"Hex no pudo transcribir este audio (HTTP ") +
+                std::to_wstring(http.status) + L")";
+            if (!http.body.empty())
+                error += L": " + std::wstring(http.body.begin(),
+                    http.body.end());
+            std::filesystem::remove_all(temporary, fsError);
+            return false;
+        }
+
+        JsonObject response{ nullptr };
+        try
+        {
+            response = JsonObject::Parse(winrt::to_hstring(http.body));
+        }
+        catch (...)
+        {
+            error = Tr(L"Hex returned an invalid transcript.",
+                L"Hex devolvió una transcripción inválida.");
+            std::filesystem::remove_all(temporary, fsError);
+            return false;
+        }
+
+        if (!response.HasKey(L"words") ||
+            response.GetNamedArray(L"words").Size() == 0)
+        {
+            error = Tr(L"Hex did not return word timestamps for this audio.",
+                L"Hex no devolvió los tiempos de cada palabra para este audio.");
+            std::filesystem::remove_all(temporary, fsError);
+            return false;
+        }
+
+        response.SetNamedValue(L"version", JsonValue::CreateNumberValue(1));
+        response.SetNamedValue(L"source",
+            JsonValue::CreateStringValue(L"hex"));
+        response.SetNamedValue(L"model",
+            JsonValue::CreateStringValue(winrt::hstring(model)));
+        response.SetNamedValue(L"language",
+            JsonValue::CreateStringValue(winrt::hstring(lang)));
+
+        auto text = BuildText(response);
+        auto json = winrt::to_string(response.Stringify());
 
         auto target = std::filesystem::path(input);
-        target.replace_extension(L".txt");
-        if (target == std::filesystem::path(input))
-            target = std::filesystem::path(input + L".txt");
+        auto textTarget = target;
+        textTarget.replace_extension(L".txt");
+        if (textTarget == target)
+            textTarget = std::filesystem::path(input + L".txt");
+        auto jsonTarget = std::filesystem::path(input + L".json");
 
         if (!outputFolder.empty())
         {
             std::error_code folderError;
             std::filesystem::create_directories(outputFolder, folderError);
-            target = std::filesystem::path(outputFolder) / target.filename();
+            auto folder = std::filesystem::path(outputFolder);
+            textTarget = folder / textTarget.filename();
+            jsonTarget = folder / jsonTarget.filename();
         }
 
-        std::filesystem::copy_file(generated, target,
-            std::filesystem::copy_options::overwrite_existing, fsError);
-        std::filesystem::remove_all(temporary, fsError);
-
-        if (fsError)
         {
-            error = L"The text file could not be saved next to the audio.";
-            return false;
+            std::ofstream textFile(textTarget,
+                std::ios::binary | std::ios::trunc);
+            auto utf8 = Narrow(text);
+            textFile.write(utf8.data(),
+                static_cast<std::streamsize>(utf8.size()));
+        }
+        {
+            std::ofstream jsonFile(jsonTarget,
+                std::ios::binary | std::ios::trunc);
+            jsonFile.write(json.data(),
+                static_cast<std::streamsize>(json.size()));
         }
 
-        textPath = target.wstring();
-        Log(L"Transcribe: saved " + textPath);
+        std::filesystem::remove_all(temporary, fsError);
+        textPath = textTarget.wstring();
+        jsonPath = jsonTarget.wstring();
+        Log(L"Transcribe: saved " + textPath + L" and " + jsonPath);
         return true;
     }
 }

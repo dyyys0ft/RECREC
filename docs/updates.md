@@ -127,10 +127,8 @@ mensaje “Actualización verificada (simulación)” en la barra de estado.
 
 ## Limitaciones actuales
 
-- Cada actualización descarga el **instalador completo** (~128 MB, incluye el
-  motor de whisper). Para actualizaciones pequeñas se puede:
-  - generar un instalador **solo de la app** (sin whisper) y usar ese en el
-    manifiesto, dejando el motor en la carpeta de instalación; o
-  - migrar a un sistema de parches delta (Velopack/Squirrel).
+- Cada actualización descarga el **instalador completo** (~67 MB; el motor de
+  voz Hex se instala aparte y no viaja en el instalador). Para actualizaciones
+  pequeñas se puede migrar a un sistema de parches delta (Velopack/Squirrel).
 - No hay rollback automático: para volver atrás, instala manualmente el
   instalador de la versión anterior.
