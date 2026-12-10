@@ -5,6 +5,8 @@
 
 #include "app/RecordingController.h"
 #include "app/Localization.h"
+#include "net/R2Uploader.h"
+#include "ui/CloudSettingsDialog.h"
 #include "app/Transcriber.h"
 #include "audio/WasapiCapture.h"
 #include "capture/WgcCapture.h"
@@ -32,6 +34,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <ctime>
 #include <cmath>
 #include <filesystem>
@@ -63,6 +66,29 @@ namespace recrec
             block.FontSize(size);
             block.Foreground(color);
             return block;
+        }
+
+        void CopyTextToClipboard(std::wstring const& text)
+        {
+            if (!OpenClipboard(nullptr))
+                return;
+            EmptyClipboard();
+            auto bytes = (text.size() + 1) * sizeof(wchar_t);
+            if (auto memory = GlobalAlloc(GMEM_MOVEABLE, bytes))
+            {
+                if (auto target = GlobalLock(memory))
+                {
+                    memcpy(target, text.c_str(), bytes);
+                    GlobalUnlock(memory);
+                    if (!SetClipboardData(CF_UNICODETEXT, memory))
+                        GlobalFree(memory);
+                }
+                else
+                {
+                    GlobalFree(memory);
+                }
+            }
+            CloseClipboard();
         }
 
         Border Card(UIElement const& child)
@@ -1043,6 +1069,7 @@ namespace recrec
         topSlot.Spacing(12);
         topSlot.Children().Append(sourcesCard);
 
+
         auto settingsSlot = StackPanel();
         settingsSlot.Spacing(12);
 
@@ -1732,9 +1759,100 @@ namespace recrec
         m_statusText = Label(Tr(L"Ready", L"Listo"), 12, Brush(152, 152, 160));
         m_statusText.HorizontalAlignment(HorizontalAlignment::Center);
         startStack.Children().Append(m_statusText);
-        bottomSlot.Children().Append(Card(transcribeSection.Box));
-        bottomSlot.Children().Append(Card(outputSection.Box));
 
+
+        // ---------------------------------------------------------------- cloud
+        auto cloudSection = MakeSection(Tr(L"CLOUD", L"NUBE"), true);
+        auto cloudPanel = StackPanel();
+        cloudPanel.Spacing(8);
+
+        m_cloudEnabledBox = MakeSwitch(m_settings->cloudEnabled);
+        m_cloudEnabledBox.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            auto checked = m_cloudEnabledBox.IsChecked();
+            m_settings->cloudEnabled = checked ? checked.Value() : false;
+            m_settings->Save();
+            RefreshCloudStatus();
+        });
+        cloudPanel.Children().Append(SwitchLine(m_cloudEnabledBox,
+            Tr(L"Upload recordings automatically",
+                L"Subir grabaciones automáticamente")));
+
+        m_cloudCopyBox = MakeSwitch(m_settings->cloudCopyLink);
+        m_cloudCopyBox.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            auto checked = m_cloudCopyBox.IsChecked();
+            m_settings->cloudCopyLink = checked ? checked.Value() : false;
+            m_settings->Save();
+        });
+        cloudPanel.Children().Append(SwitchLine(m_cloudCopyBox,
+            Tr(L"Copy the link when the upload finishes",
+                L"Copiar el enlace al terminar la subida")));
+
+        m_cloudStatusText = Label(L"", 11.5, Brush(152, 152, 160));
+        m_cloudStatusText.TextWrapping(TextWrapping::Wrap);
+        cloudPanel.Children().Append(m_cloudStatusText);
+
+        auto configureButton = FlatButton(
+            Tr(L"Configure connection...", L"Configurar conexión..."));
+        configureButton.HorizontalAlignment(HorizontalAlignment::Stretch);
+        configureButton.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            CloudDialogValues values{
+                m_settings->cloudEndpoint,
+                m_settings->cloudBucket,
+                m_settings->cloudAccessKey,
+                m_settings->cloudSecretKey,
+                m_settings->cloudPublicBase,
+                m_settings->cloudPrefix };
+            if (!ShowCloudSettingsDialog(FindAppWindow(), values))
+                return;
+            m_settings->cloudEndpoint = values.endpoint;
+            m_settings->cloudBucket = values.bucket;
+            m_settings->cloudAccessKey = values.accessKey;
+            m_settings->cloudSecretKey = values.secretKey;
+            m_settings->cloudPublicBase = values.publicBase;
+            m_settings->cloudPrefix = values.prefix;
+            m_settings->Save();
+            RefreshCloudStatus();
+        });
+        cloudPanel.Children().Append(configureButton);
+
+        auto cloudButtons = StackPanel();
+        cloudButtons.Orientation(Orientation::Horizontal);
+        cloudButtons.Spacing(6);
+        m_cloudCopyButton = FlatButton(
+            Tr(L"Copy last link", L"Copiar último enlace"));
+        m_cloudCopyButton.IsEnabled(!m_lastCloudLink.empty());
+        m_cloudCopyButton.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            CopyLastCloudLink();
+        });
+        cloudButtons.Children().Append(m_cloudCopyButton);
+
+        auto openR2 = FlatButton(
+            Tr(L"Open Cloudflare R2", L"Abrir Cloudflare R2"));
+        openR2.Click([](auto const&, RoutedEventArgs const&)
+        {
+            ShellExecuteW(nullptr, L"open",
+                L"https://dash.cloudflare.com/?to=/:account/r2",
+                nullptr, nullptr, SW_SHOWNORMAL);
+        });
+        cloudButtons.Children().Append(openR2);
+        cloudPanel.Children().Append(cloudButtons);
+
+        auto cloudHint = Label(Tr(
+            L"Cloudflare R2 (S3 API). The bucket must allow public reads; the app creates a random link for every recording.",
+            L"Cloudflare R2 (API S3). El bucket debe permitir lectura pública; la app crea un enlace aleatorio para cada grabación."),
+            11.5, Brush(120, 120, 128));
+        cloudHint.TextWrapping(TextWrapping::Wrap);
+        cloudPanel.Children().Append(cloudHint);
+
+        cloudSection.Content.Children().Append(cloudPanel);
+
+        bottomSlot.Children().Append(Card(outputSection.Box));
+        bottomSlot.Children().Append(Card(cloudSection.Box));
+        bottomSlot.Children().Append(Card(transcribeSection.Box));
         // Assemble the visible column in reading order: what is recorded, the
         // record button, the settings, the audio, then save and transcription.
         auto moveAll = [](StackPanel const& from, StackPanel const& to)
@@ -1909,6 +2027,136 @@ namespace recrec
         UpdateOutputLabel();
         SyncSettingsControls();
         RefreshResolutionOptions();
+        RefreshCloudStatus();
+    }
+
+    void MainWindow::RefreshCloudStatus()
+    {
+        if (!m_cloudStatusText)
+            return;
+
+        CloudConfig config{
+            m_settings->cloudEndpoint,
+            m_settings->cloudBucket,
+            m_settings->cloudAccessKey,
+            m_settings->cloudSecretKey,
+            m_settings->cloudPublicBase,
+            m_settings->cloudPrefix };
+
+        if (!m_settings->cloudEnabled)
+            m_cloudStatusText.Text(winrt::hstring(Tr(L"Off", L"Desactivado")));
+        else if (!CloudConfigComplete(config))
+            m_cloudStatusText.Text(winrt::hstring(Tr(
+                L"Complete the endpoint, bucket, access key, secret and public URL",
+                L"Completa endpoint, bucket, access key, secret y URL pública")));
+        else
+            m_cloudStatusText.Text(winrt::hstring(Tr(
+                L"Ready: a link is created after each recording",
+                L"Listo: el enlace se crea al terminar cada grabación")));
+    }
+
+    void MainWindow::CopyLastCloudLink()
+    {
+        if (m_lastCloudLink.empty())
+            return;
+        CopyTextToClipboard(m_lastCloudLink);
+        SetStatus(Tr(L"Link copied to the clipboard",
+            L"Enlace copiado al portapapeles"));
+    }
+
+    void MainWindow::StartCloudUpload(std::wstring const& path)
+    {
+        if (!m_settings->cloudEnabled || path.empty())
+            return;
+
+        CloudConfig config{
+            m_settings->cloudEndpoint,
+            m_settings->cloudBucket,
+            m_settings->cloudAccessKey,
+            m_settings->cloudSecretKey,
+            m_settings->cloudPublicBase,
+            m_settings->cloudPrefix };
+        if (!CloudConfigComplete(config))
+        {
+            SetStatus(Tr(L"Cloud upload is not configured",
+                L"La subida a la nube no está configurada"));
+            return;
+        }
+
+        m_uploadQueue.push_back(path);
+        if (!m_uploading)
+            UploadNextCloudFile();
+    }
+
+    void MainWindow::UploadNextCloudFile()
+    {
+        if (m_uploadQueue.empty())
+        {
+            m_uploading = false;
+            return;
+        }
+
+        m_uploading = true;
+        auto path = m_uploadQueue.front();
+        m_uploadQueue.pop_front();
+
+        CloudConfig config{
+            m_settings->cloudEndpoint,
+            m_settings->cloudBucket,
+            m_settings->cloudAccessKey,
+            m_settings->cloudSecretKey,
+            m_settings->cloudPublicBase,
+            m_settings->cloudPrefix };
+
+        m_lastUploadPercent.store(-1);
+        SetStatus(Tr(L"Uploading video", L"Subiendo vídeo"));
+
+        std::thread([this, path, config]
+        {
+            auto result = UploadToCloud(config, path, [this](double value)
+            {
+                auto percent = static_cast<int>(value * 100.0 + 0.5);
+                if (m_lastUploadPercent.exchange(percent) == percent)
+                    return;
+                m_window.DispatcherQueue().TryEnqueue([this, percent]
+                {
+                    SetStatus(Tr(L"Uploading video", L"Subiendo vídeo") + L" " +
+                        std::to_wstring(percent) + L"%");
+                });
+            });
+
+            m_window.DispatcherQueue().TryEnqueue([this, result]
+            {
+                m_uploading = false;
+                if (m_shuttingDown)
+                    return;
+
+                if (result.ok)
+                {
+                    m_lastCloudLink = result.url;
+                    if (m_cloudCopyButton)
+                        m_cloudCopyButton.IsEnabled(true);
+                    if (m_settings->cloudCopyLink)
+                        CopyTextToClipboard(result.url);
+                    SetStatus(m_settings->cloudCopyLink
+                        ? Tr(L"Uploaded - link copied", L"Subido - enlace copiado")
+                        : Tr(L"Uploaded", L"Subido"));
+                    if (m_cloudStatusText)
+                        m_cloudStatusText.Text(winrt::hstring(result.url));
+                    Log(L"Cloud: link " + result.url);
+                }
+                else
+                {
+                    SetStatus(Tr(L"Upload failed: ", L"Error al subir: ") +
+                        result.error);
+                    if (m_cloudStatusText)
+                        m_cloudStatusText.Text(winrt::hstring(result.error));
+                    Log(L"Cloud: upload failed: " + result.error);
+                }
+
+                UploadNextCloudFile();
+            });
+        }).detach();
     }
 
     void MainWindow::LoadSources()
@@ -3444,6 +3692,12 @@ namespace recrec
                 auto savedPath = finalPath.empty() ? m_savePath : finalPath;
                 if (savedPath.empty())
                     return;
+
+                // Uploading runs in the background; the transcription prompt
+                // (if any) still appears immediately.
+                if (m_settings->cloudEnabled && !m_saveRescued)
+                    StartCloudUpload(savedPath);
+
                 auto hadAudio = m_settings->audioSource != L"none" ||
                     m_settings->systemAudio;
                 if (hadAudio && !m_saveRescued)

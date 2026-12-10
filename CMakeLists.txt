@@ -1,4 +1,4 @@
-﻿cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.25)
 project(recrec_native VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -41,6 +41,8 @@ set(RECREC_SOURCES
     src/app/Transcriber.cpp
     src/app/Localization.cpp
     src/app/HardwareInfo.cpp
+    src/net/R2Uploader.cpp
+    src/ui/CloudSettingsDialog.cpp
     src/util/Log.cpp
     src/ui/MainWindow.cpp
     src/ui/HudWindow.cpp

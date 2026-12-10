@@ -6,6 +6,7 @@
 #include "capture/SourceEnumerator.h"
 
 #include <chrono>
+#include <deque>
 #include <atomic>
 #include <memory>
 #include <vector>
@@ -47,6 +48,10 @@ namespace recrec
         void StartCountdown();
         void CancelCountdown();
         void SetRecordButtonState(bool recording, std::wstring const& label);
+        void StartCloudUpload(std::wstring const& path);
+        void UploadNextCloudFile();
+        void RefreshCloudStatus();
+        void CopyLastCloudLink();
         void OnCountdownTick();
         void ShowHud();
         void HideHud();
@@ -99,6 +104,15 @@ namespace recrec
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_sourceLabel{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_busyText{ nullptr };
         bool m_previewCollapsed = false;
+
+        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_cloudEnabledBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_cloudCopyBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_cloudStatusText{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_cloudCopyButton{ nullptr };
+        std::wstring m_lastCloudLink;
+        bool m_uploading = false;
+        std::deque<std::wstring> m_uploadQueue;
+        std::atomic<int> m_lastUploadPercent{ -1 };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_busyIcon{ nullptr };
         winrt::Microsoft::UI::Xaml::DispatcherTimer m_busyTimer{ nullptr };
         winrt::Microsoft::UI::Xaml::DispatcherTimer m_updateTimer{ nullptr };

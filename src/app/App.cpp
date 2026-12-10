@@ -13,6 +13,7 @@ using namespace winrt::Microsoft::UI::Xaml;
 
 namespace recrec
 {
+
     void App::OnLaunched(LaunchActivatedEventArgs const&)
     {
         MFStartup(MF_VERSION, MFSTARTUP_LITE);

@@ -4,7 +4,8 @@
 // (tools/release.ps1) rewrites these macros and the installer version.
 #define RECREC_VERSION_MAJOR 1
 #define RECREC_VERSION_MINOR 0
-#define RECREC_VERSION_PATCH 18
-#define RECREC_VERSION_STRING "1.0.18"
-#define RECREC_VERSION_WIDE L"1.0.18"
+#define RECREC_VERSION_PATCH 19
+#define RECREC_VERSION_STRING "1.0.19"
+#define RECREC_VERSION_WIDE L"1.0.19"
+
 

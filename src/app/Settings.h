@@ -54,6 +54,16 @@ namespace recrec
         // Unix time (seconds) of the last successful update check.
         long long lastUpdateCheck = 0;
 
+        // Optional upload of finished recordings to Cloudflare R2 (S3 API).
+        bool cloudEnabled = false;
+        bool cloudCopyLink = true;
+        std::wstring cloudEndpoint;
+        std::wstring cloudBucket;
+        std::wstring cloudAccessKey;
+        std::wstring cloudSecretKey;
+        std::wstring cloudPublicBase;
+        std::wstring cloudPrefix = L"recrec";
+
         static Settings Load();
         void Save() const;
 

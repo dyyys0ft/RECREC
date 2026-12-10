@@ -6,6 +6,16 @@ Graphics Capture**, **Direct3D 11**, **WASAPI**, and **Media Foundation**.
 This is the native rewrite of the earlier C#/WPF `recrec` app. It lives beside
 the existing projects so nothing is overwritten.
 
+## Screenshots
+
+| Main window | Sections and Cloudflare R2 |
+| --- | --- |
+| ![RECREC main window](docs/screenshots/recrec-main.png) | ![RECREC sections and cloud upload](docs/screenshots/recrec-cloud.png) |
+
+<p align="center">
+  <img src="docs/screenshots/recrec-cloud-dialog.png" alt="Cloudflare R2 configuration" width="620">
+</p>
+
 ## Stack
 
 | Technology | Location | Purpose |
@@ -26,14 +36,24 @@ the existing projects so nothing is overwritten.
 | Visual Studio 2022/2026 | development | Compiler and IDE |
 | Git + GitHub | project root | Version control |
 
-## Adaptive layout
+## Layout
 
-The main window is designed at 900 x 587 DIP and rendered through a
-Viewbox. On startup the app sizes the window from the monitor's work area
-and DPI and centers it, so the menu scales up on large or high-resolution
-screens (capped at 170 %) and only shrinks on genuinely small ones, instead
-of staying at a fixed small size. The layout puts sources and the live
-preview on the left and every setting on the right.
+One responsive column inside a vertical scroll viewer: sources, live preview,
+record button, settings (language, video, recording), audio, save, cloud upload
+and transcription. Every titled block collapses from its header and the
+settings start collapsed, so the record button is visible as soon as the app
+opens. Below 470 DIP the paired rows (resolution/FPS, quality/format, switches,
+save buttons) stack vertically. The window opens at 640 x 900 DIP, resizes
+freely and the column caps at 720 DIP, centered on wide screens.
+
+## Cloud uploads (optional)
+
+Finished recordings can be uploaded to **Cloudflare R2** (S3-compatible)
+automatically. Configure the endpoint, bucket, API token and public URL in
+**CLOUD > Configure connection...**; after saving a recording, RECREC uploads it
+in the background, copies the public link and keeps the local file. Files over
+3 GB use multipart upload. The feature is off by default and the credentials
+stay in the per-user settings file.
 
 ## Pipeline
 
@@ -132,7 +152,7 @@ diagnostic tool.
   a mystery black circle.
 - **Pause/resume** and **microphone mute** during recording without breaking the
   A/V timeline: paused time is removed from the output.
-- **App logo**: `assets\logo.png` for the header and `assets\logo.ico` for the
+- **App logo**: `assets\recrec.png` for the header and `assets\recrec.ico` for the
   window/taskbar icon (see `assets\README.txt`).
 - **Local audio-to-text**: pick an audio or video file and get a `.txt` next to
   it. Uses whisper.cpp (the audio is decoded with Media Foundation, so no ffmpeg
@@ -232,16 +252,16 @@ The app is unpackaged and bootstraps the Windows App Runtime 1.7.
 
 ## Logo
 
-Drop your logo files here (they are optional):
+The green app icon lives in:
 
 ```text
-assets\logo.png     -> shown in the window header
-assets\logo.ico     -> window and taskbar icon
+assets\recrec.png   -> shown in the window header
+assets\recrec.ico   -> window, taskbar and installer icon
 ```
 
-For the published build use `dist\assets\logo.png` and `dist\assets\logo.ico`.
-A per-user fallback is also supported: `%LOCALAPPDATA%\Recrec\logo.png` and
-`%LOCALAPPDATA%\Recrec\logo.ico`. See `assets\README.txt`.
+For the published build use `dist\assets\recrec.png` and `dist\assets\recrec.ico`.
+A per-user fallback is also supported: `%LOCALAPPDATA%\Recrec\recrec.png` and
+`%LOCALAPPDATA%\Recrec\recrec.ico`. See `assets\README.txt`.
 
 ## Installer
 

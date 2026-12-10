@@ -206,6 +206,22 @@ namespace recrec
                 if (json.HasKey(L"lastUpdateCheck"))
                     settings.lastUpdateCheck =
                         static_cast<long long>(json.GetNamedNumber(L"lastUpdateCheck"));
+                if (json.HasKey(L"cloudEnabled"))
+                    settings.cloudEnabled = json.GetNamedBoolean(L"cloudEnabled");
+                if (json.HasKey(L"cloudCopyLink"))
+                    settings.cloudCopyLink = json.GetNamedBoolean(L"cloudCopyLink");
+                if (json.HasKey(L"cloudEndpoint"))
+                    settings.cloudEndpoint = json.GetNamedString(L"cloudEndpoint").c_str();
+                if (json.HasKey(L"cloudBucket"))
+                    settings.cloudBucket = json.GetNamedString(L"cloudBucket").c_str();
+                if (json.HasKey(L"cloudAccessKey"))
+                    settings.cloudAccessKey = json.GetNamedString(L"cloudAccessKey").c_str();
+                if (json.HasKey(L"cloudSecretKey"))
+                    settings.cloudSecretKey = json.GetNamedString(L"cloudSecretKey").c_str();
+                if (json.HasKey(L"cloudPublicBase"))
+                    settings.cloudPublicBase = json.GetNamedString(L"cloudPublicBase").c_str();
+                if (json.HasKey(L"cloudPrefix"))
+                    settings.cloudPrefix = json.GetNamedString(L"cloudPrefix").c_str();
             }
             catch (...)
             {
@@ -295,6 +311,14 @@ namespace recrec
             JsonValue::CreateStringValue(winrt::hstring(skippedUpdateVersion)));
         json.SetNamedValue(L"lastUpdateCheck",
             JsonValue::CreateNumberValue(static_cast<double>(lastUpdateCheck)));
+        json.SetNamedValue(L"cloudEnabled", JsonValue::CreateBooleanValue(cloudEnabled));
+        json.SetNamedValue(L"cloudCopyLink", JsonValue::CreateBooleanValue(cloudCopyLink));
+        json.SetNamedValue(L"cloudEndpoint", JsonValue::CreateStringValue(winrt::hstring(cloudEndpoint)));
+        json.SetNamedValue(L"cloudBucket", JsonValue::CreateStringValue(winrt::hstring(cloudBucket)));
+        json.SetNamedValue(L"cloudAccessKey", JsonValue::CreateStringValue(winrt::hstring(cloudAccessKey)));
+        json.SetNamedValue(L"cloudSecretKey", JsonValue::CreateStringValue(winrt::hstring(cloudSecretKey)));
+        json.SetNamedValue(L"cloudPublicBase", JsonValue::CreateStringValue(winrt::hstring(cloudPublicBase)));
+        json.SetNamedValue(L"cloudPrefix", JsonValue::CreateStringValue(winrt::hstring(cloudPrefix)));
 
         WriteFile(ConfigPath(), winrt::to_string(json.Stringify()));
     }
