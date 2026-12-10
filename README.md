@@ -20,6 +20,10 @@ the existing projects so nothing is overwritten.
   <img src="docs/screenshots/recrec-admin.png" alt="RECREC video admin panel" width="900">
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/recrec-watch.png" alt="RECREC shared video watch page" width="900">
+</p>
+
 ## Stack
 
 | Technology | Location | Purpose |
@@ -64,6 +68,10 @@ upload with its date and size, share counters, and the disabled and deleted
 videos. It also serves the links, so disabling or deleting a video really
 blocks it. The Worker and deployment steps live in
 [`cloud/admin-worker`](cloud/admin-worker/README.md).
+
+Every recording link opens a branded **watch page** (`recrec`) with an HTML5
+player, a seek bar, a view counter and a right-hand transcription panel
+(placeholder for now). The admin panel shows the view count for every video.
 
 ## Pipeline
 

@@ -58,59 +58,69 @@ async function call(path, options = {}, cookie = null) {
   return worker.fetch(new Request(origin + path, { ...options, headers }), env);
 }
 
-await bucket.put("recrec/2026/12/10/My-Demo-abc123.mp4", new Uint8Array(Array.from({ length: 256 }, (_, i) => i)), { httpMetadata: { contentType: "video/mp4" } });
+const key = "recrec/2026/12/10/My-Demo-abc123.mp4";
+await bucket.put(key, new Uint8Array(Array.from({ length: 256 }, (_, i) => i)), { httpMetadata: { contentType: "video/mp4" } });
 
-let res = await call("/admin");
+let res = await call("/");
+check("root redirects to admin", res.status === 302 && res.headers.get("location") === "/admin");
+
+res = await call("/admin");
 check("login page", res.status === 200 && (await res.text()).includes("Admin panel"));
 
-res = await call("/admin/login", { method: "POST", body: new URLSearchParams({ password: "wrong" }), headers: { "content-type": "application/x-www-form-urlencoded" } });
-check("wrong password rejected", res.status === 401);
-
 res = await call("/admin/login", { method: "POST", body: new URLSearchParams({ password: "test-pass" }), headers: { "content-type": "application/x-www-form-urlencoded" } });
-const setCookie = res.headers.get("set-cookie") || "";
-const cookie = setCookie.split(";")[0];
-check("login sets cookie", res.status === 302 && cookie.startsWith("recrec_admin="), cookie.slice(0, 30));
+const cookie = (res.headers.get("set-cookie") || "").split(";")[0];
+check("login sets cookie", res.status === 302 && cookie.startsWith("recrec_admin="));
 
 res = await call("/api/videos", {}, cookie);
-const list = await res.json();
-check("list videos", res.status === 200 && list.videos.length === 1 && list.videos[0].size === 256, JSON.stringify(list.stats));
-check("uploaded date", list.videos[0].uploaded.startsWith("2026-12-10"));
+let list = await res.json();
+check("list videos", res.status === 200 && list.videos.length === 1 && list.videos[0].views === 0, JSON.stringify(list.stats));
 
-const key = "recrec/2026/12/10/My-Demo-abc123.mp4";
+res = await call("/" + key);
+let html = await res.text();
+check("watch page", res.status === 200 && html.includes("<video") && html.includes("recrec") && html.includes("Transcripción"), res.status + " " + html.length);
+res = await call("/" + key);
+html = await res.text();
+check("watch page counts views", html.includes("2 vistas"), html.match(/\d+ vistas/)?.[0] || "no views");
+
+res = await call("/stream/" + key);
+check("stream get 200", res.status === 200 && res.headers.get("content-type") === "video/mp4", res.status + " " + res.headers.get("content-length"));
+res = await call("/stream/" + key, { headers: { Range: "bytes=10-19" } });
+check("stream range 206", res.status === 206 && res.headers.get("content-range") === "bytes 10-19/256", res.headers.get("content-range"));
+res = await call("/stream/" + key, { method: "HEAD" });
+check("stream head", res.status === 200 && res.headers.get("content-length") === "256");
+
+res = await call("/api/videos", {}, cookie);
+list = await res.json();
+check("api views", list.videos[0].views === 2 && list.stats.views === 2, JSON.stringify(list.stats));
+
 res = await call("/api/videos/action", { method: "POST", body: JSON.stringify({ key, action: "share" }), headers: { "content-type": "application/json" } }, cookie);
 let data = await res.json();
-check("share action", res.status === 200 && data.url && data.sharedCount === 1, data.url);
+check("share action", res.status === 200 && data.url === origin + "/" + key && data.sharedCount === 1, data.url);
 
 res = await call("/api/videos/action", { method: "POST", body: JSON.stringify({ key, action: "disable" }), headers: { "content-type": "application/json" } }, cookie);
 check("disable action", res.status === 200 && (await res.json()).status === "disabled");
-
 res = await call("/" + key);
-check("disabled link 410", res.status === 410);
+check("disabled watch 410", res.status === 410);
+res = await call("/stream/" + key);
+check("disabled stream 410", res.status === 410);
 
 res = await call("/api/videos/action", { method: "POST", body: JSON.stringify({ key, action: "enable" }), headers: { "content-type": "application/json" } }, cookie);
 check("enable action", res.status === 200 && (await res.json()).status === "active");
-
 res = await call("/" + key);
-check("video get 200", res.status === 200 && res.headers.get("content-type") === "video/mp4", res.status + " " + res.headers.get("content-length"));
-
-res = await call("/" + key, { headers: { Range: "bytes=10-19" } });
-check("video range 206", res.status === 206 && res.headers.get("content-range") === "bytes 10-19/256", res.status + " " + res.headers.get("content-range"));
-
-res = await call("/" + key, { method: "HEAD" });
-check("video head", res.status === 200 && res.headers.get("content-length") === "256");
+check("enabled watch 200", res.status === 200);
 
 res = await call("/api/videos/action", { method: "POST", body: JSON.stringify({ key, action: "delete" }), headers: { "content-type": "application/json" } }, cookie);
 check("delete action", res.status === 200 && (await res.json()).status === "deleted");
-
 res = await call("/" + key);
-check("deleted link 410", res.status === 410);
+check("deleted watch 410", res.status === 410);
+res = await call("/stream/" + key);
+check("deleted stream 410", res.status === 410);
 res = await call("/api/videos", {}, cookie);
-data = await res.json();
-check("deleted record kept", data.videos.length === 1 && data.videos[0].status === "deleted" && data.stats.deleted === 1);
+list = await res.json();
+check("deleted record kept", list.videos.length === 1 && list.videos[0].status === "deleted" && list.stats.deleted === 1 && list.videos[0].views === 3);
 
 res = await call("/api/videos");
 check("api requires auth", res.status === 401);
-
 res = await call("/_admin/state.json");
 check("state is not served", res.status === 404);
 

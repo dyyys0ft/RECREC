@@ -19,7 +19,14 @@ export default {
       if (url.pathname.startsWith("/api/")) {
         return await handleApi(request, env, url);
       }
-      return await serveVideo(request, env, url);
+      if (url.pathname === "/" || url.pathname === "") {
+        return redirect("/admin");
+      }
+      if (url.pathname.startsWith("/stream/")) {
+        return await serveVideo(request, env, url,
+          url.pathname.slice("/stream/".length));
+      }
+      return await serveWatch(request, env, url);
     } catch (error) {
       return new Response("Server error: " + (error && error.message ? error.message : error), {
         status: 500,
@@ -145,6 +152,7 @@ function publicList(origin, state) {
       status: value.status || "active",
       sharedCount: value.sharedCount || 0,
       lastShared: value.lastShared || null,
+      views: value.views || 0,
       deletedAt: value.deletedAt || null,
       url: videoUrl(origin, key),
     }))
@@ -155,6 +163,7 @@ function publicList(origin, state) {
     shared: videos.filter((v) => v.sharedCount > 0).length,
     disabled: videos.filter((v) => v.status === "disabled").length,
     deleted: videos.filter((v) => v.status === "deleted").length,
+    views: videos.reduce((sum, v) => sum + (v.views || 0), 0),
     bytes: videos.filter((v) => v.status !== "deleted").reduce((sum, v) => sum + v.size, 0),
   };
   return { videos, stats };
@@ -260,6 +269,229 @@ function json(value, status = 200) {
   });
 }
 
+// ---------------------------------------------------------------- watch page
+
+async function serveWatch(request, env, url) {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return new Response("Method not allowed", { status: 405, headers: { "allow": "GET, HEAD" } });
+  }
+  let key;
+  try { key = decodeURIComponent(url.pathname.replace(/^\/+/, "")); }
+  catch { return new Response("Bad request", { status: 400 }); }
+  if (!key.startsWith(VIDEO_PREFIX) || key.length > 512) return notFoundPage();
+
+  const state = await loadState(env);
+  let record = state.videos[key];
+  if (record && (record.status === "disabled" || record.status === "deleted")) {
+    return statusPage(record.status, key);
+  }
+
+  const object = await env.BUCKET.head(key);
+  if (!object) return notFoundPage();
+
+  if (!record) {
+    record = {
+      uploaded: object.uploaded.toISOString(),
+      size: object.size,
+      status: "active",
+      sharedCount: 0,
+      lastShared: null,
+      views: 0,
+    };
+  }
+  record.size = object.size;
+  if (!record.uploaded)
+    record.uploaded = object.uploaded.toISOString();
+
+  if (request.method === "GET") {
+    record.views = (record.views || 0) + 1;
+    record.lastViewed = new Date().toISOString();
+    state.videos[key] = record;
+    await saveState(env, state);
+  }
+
+  const html = watchPage(record, key, url.origin);
+  return new Response(request.method === "HEAD" ? null : html, {
+    status: 200,
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
+function formatBytes(bytes) {
+  const value = Number(bytes) || 0;
+  if (value <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const index = Math.min(units.length - 1,
+    Math.floor(Math.log(value) / Math.log(1024)));
+  return (value / Math.pow(1024, index)).toFixed(index ? 2 : 0) + " " + units[index];
+}
+
+function formatWatchDate(iso) {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (isNaN(date.getTime())) return "—";
+  return date.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+}
+
+function watchPage(record, key, origin) {
+  const name = key.split("/").pop();
+  const safeName = escapeHtml(name);
+  const safeKey = escapeHtml(key);
+  const encodedKey = key.split("/").map(encodeURIComponent).join("/");
+  const streamUrl = origin.replace(/\/$/, "") + "/stream/" + encodedKey;
+  const views = Number(record.views) || 0;
+  const uploaded = formatWatchDate(record.uploaded);
+  const size = formatBytes(record.size);
+  const viewLabel = views + (views === 1 ? " vista" : " vistas");
+
+  return `<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>recrec · ${safeName}</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:#0e0e10;color:#f5f5f7;
+  font:14px/1.55 "Segoe UI",system-ui,sans-serif}
+.top{display:flex;align-items:center;gap:12px;padding:14px 24px;
+  border-bottom:1px solid #27272c;background:#141416;position:sticky;top:0;z-index:5}
+.brand{display:flex;align-items:center;gap:10px}
+.logo{width:30px;height:30px;border-radius:9px;background:linear-gradient(#48de72,#1eba54);
+  position:relative;flex:none}
+.logo::after{content:"";position:absolute;inset:7px;border-radius:50%;background:#0c110e}
+.word{font-size:19px;font-weight:600;letter-spacing:-.02em;line-height:1}
+.tag{font-size:9.5px;letter-spacing:.14em;text-transform:uppercase;color:#7d7d86;
+  border-left:1px solid #2f2f36;padding-left:9px;margin-left:2px}
+.spacer{flex:1}
+.ghost{border:1px solid #35353d;background:#1c1c20;color:#e8e8ee;border-radius:9px;
+  padding:8px 12px;font:500 12.5px inherit;cursor:pointer}
+.ghost:hover{border-color:#55555f}
+main{max-width:1280px;margin:0 auto;padding:22px 24px 34px}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:20px;align-items:start}
+.playerCard{background:#17171a;border:1px solid #27272c;border-radius:16px;overflow:hidden}
+video{display:block;width:100%;aspect-ratio:16/9;background:#000}
+.meta{padding:14px 16px 16px}
+h1{font-size:17px;margin:0 0 4px;overflow-wrap:anywhere;font-weight:600}
+.meta .line{display:flex;gap:8px;flex-wrap:wrap;color:#8a8a92;font-size:12px}
+.meta .line span.sep{opacity:.5}
+.meta p{margin:8px 0 0;color:#8a8a92;font-size:12px}
+.transcript{background:#17171a;border:1px solid #27272c;border-radius:16px;
+  position:sticky;top:78px;max-height:calc(100vh - 98px);display:flex;flex-direction:column;overflow:hidden}
+.transcript-head{display:flex;align-items:center;justify-content:space-between;
+  padding:14px 16px;border-bottom:1px solid #27272c;flex:none}
+.transcript-head h2{font-size:11px;letter-spacing:.14em;text-transform:uppercase;
+  color:#9a9aa2;margin:0;font-weight:600}
+.pill{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;background:#12351f;
+  color:#6ee7a0;padding:3px 8px;border-radius:999px}
+.transcript-box{padding:16px;overflow:auto;color:#b8b8c0;font-size:12.5px}
+.skeleton{display:grid;gap:8px;margin-top:14px}
+.skeleton i{display:block;height:9px;border-radius:999px;
+  background:linear-gradient(90deg,#232327,#2d2d33,#232327);background-size:200% 100%;
+  animation:shimmer 2.2s infinite}
+.skeleton i:nth-child(2){width:92%}
+.skeleton i:nth-child(3){width:84%}
+.skeleton i:nth-child(4){width:66%}
+@keyframes shimmer{to{background-position:-200% 0}}
+footer{text-align:center;color:#5f5f68;font-size:11px;margin-top:24px}
+@media(max-width:900px){.layout{grid-template-columns:1fr}
+  .transcript{position:static;max-height:none}main{padding:16px}}
+</style></head><body>
+<header class="top">
+  <div class="brand"><div class="logo"></div><div class="word">recrec</div>
+    <div class="tag">Shared video</div></div>
+  <div class="spacer"></div>
+  <button class="ghost" id="copy" type="button">Copiar enlace</button>
+</header>
+<main>
+  <div class="layout">
+    <section class="playerCard">
+      <video id="player" controls playsinline preload="metadata" src="${streamUrl}"></video>
+      <div class="meta">
+        <h1>${safeName}</h1>
+        <div class="line"><span>${viewLabel}</span><span class="sep">·</span>
+          <span>${uploaded}</span><span class="sep">·</span><span>${size}</span></div>
+        <p>Grabado con <strong>recrec</strong>.</p>
+      </div>
+    </section>
+    <aside class="transcript">
+      <div class="transcript-head"><h2>Transcripción</h2><span class="pill">Pronto</span></div>
+      <div class="transcript-box" id="transcript" data-transcript-key="${safeKey}"
+        data-transcript-url="/transcript/${encodedKey}">
+        <p style="margin:0;color:#8a8a92">La transcripción aparecerá aquí.</p>
+        <div class="skeleton"><i></i><i></i><i></i><i></i></div>
+      </div>
+    </aside>
+  </div>
+  <footer>recrec · grabador de pantalla para Windows</footer>
+</main>
+<script>
+const copyButton = document.getElementById('copy');
+copyButton.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(location.href);
+    copyButton.textContent = 'Copiado';
+    setTimeout(() => { copyButton.textContent = 'Copiar enlace'; }, 1600);
+  } catch { prompt('Copia el enlace', location.href); }
+});
+// The transcript endpoint is not implemented yet. When it exists, read
+// "data-transcript-url" and fill #transcript. The player is already ready.
+const transcriptBox = document.getElementById('transcript');
+// fetch(transcriptBox.dataset.transcriptUrl).then(...)
+</script>
+</body></html>`;
+}
+
+function simplePage(title, message) {
+  return `<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>recrec · ${escapeHtml(title)}</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e0e10;
+  color:#f5f5f7;font:14px/1.6 "Segoe UI",system-ui,sans-serif}
+.card{width:min(92vw,430px);padding:30px;border:1px solid #27272c;border-radius:18px;
+  background:#17171a;text-align:center}
+.logo{width:42px;height:42px;border-radius:12px;margin:0 auto 18px;
+  background:linear-gradient(#48de72,#1eba54);position:relative}
+.logo::after{content:"";position:absolute;inset:10px;border-radius:50%;background:#0c110e}
+h1{font-size:20px;margin:0 0 8px}
+p{color:#9a9aa2;margin:0}
+.word{font-size:12px;letter-spacing:.18em;text-transform:uppercase;color:#7d7d86;margin-top:18px}
+</style></head><body>
+<div class="card"><div class="logo"></div><h1>${escapeHtml(title)}</h1>
+<p>${escapeHtml(message)}</p><div class="word">recrec</div></div>
+</body></html>`;
+}
+
+function statusPage(status, key) {
+  const deleted = status === "deleted";
+  const title = deleted ? "Vídeo eliminado" : "Vídeo desactivado";
+  const message = deleted
+    ? "Este vídeo fue eliminado y su enlace ya no funciona."
+    : "Este vídeo está desactivado temporalmente. El propietario puede volver a activarlo desde el panel.";
+  return new Response(simplePage(title, message), {
+    status: 410,
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+function notFoundPage() {
+  return new Response(simplePage("Vídeo no encontrado", "El enlace no existe o el archivo ya no está disponible."), {
+    status: 404,
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
 // ---------------------------------------------------------------- video delivery
 
 function parseRange(header) {
@@ -288,15 +520,12 @@ function baseHeaders(object) {
   return headers;
 }
 
-async function serveVideo(request, env, url) {
-  if (url.pathname === "/" || url.pathname === "") {
-    return new Response(null, { status: 302, headers: { "Location": "/admin", "Cache-Control": "no-store" } });
-  }
+async function serveVideo(request, env, url, keyPath) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response("Method not allowed", { status: 405, headers: { "allow": "GET, HEAD" } });
   }
   let key;
-  try { key = decodeURIComponent(url.pathname.replace(/^\/+/, "")); }
+  try { key = decodeURIComponent((keyPath || url.pathname).replace(/^\/+/, "")); }
   catch { return new Response("Bad request", { status: 400 }); }
   if (!key.startsWith(VIDEO_PREFIX) || key.length > 512) {
     return new Response("Not found", { status: 404 });
@@ -410,7 +639,7 @@ main{max-width:1180px;margin:0 auto;padding:24px}
 .tabs button.active{background:#22c55e;color:#08130c}
 input.search{margin-left:auto;min-width:220px;padding:9px 12px;border-radius:9px;border:1px solid #3a3a42;background:#1b1b1e;color:#f5f5f7;font:inherit;outline:none}
 .tableWrap{border:1px solid #29292e;border-radius:16px;background:#17171a;overflow:auto}
-table{width:100%;border-collapse:collapse;min-width:840px}
+table{width:100%;border-collapse:collapse;min-width:920px}
 th,td{text-align:left;padding:12px 14px;border-bottom:1px solid #242429;vertical-align:middle}
 tr:last-child td{border-bottom:0}
 th{font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:#82828a;font-weight:600;background:#1b1b1e}
@@ -445,6 +674,7 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
   <section class="stats">
     <div class="stat"><b id="statTotal">0</b><small>Videos</small></div>
     <div class="stat"><b id="statSize">0</b><small>Storage</small></div>
+    <div class="stat"><b id="statViews">0</b><small>Views</small></div>
     <div class="stat"><b id="statShared">0</b><small>Shared</small></div>
     <div class="stat"><b id="statDisabled">0</b><small>Disabled</small></div>
     <div class="stat"><b id="statDeleted">0</b><small>Deleted</small></div>
@@ -461,7 +691,7 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
   </div>
   <div class="tableWrap">
     <table><thead><tr>
-      <th>Video</th><th>Uploaded</th><th>Size</th><th>Status</th><th>Shared</th><th>Actions</th>
+      <th>Video</th><th>Uploaded</th><th>Size</th><th>Views</th><th>Status</th><th>Shared</th><th>Actions</th>
     </tr></thead><tbody id="rows"></tbody></table>
     <div class="empty" id="empty" hidden>No videos in this view.</div>
   </div>
@@ -523,6 +753,7 @@ function render() {
     nameTd.append(file, key);
     const dateTd = document.createElement('td'); dateTd.textContent = formatDate(v.uploaded);
     const sizeTd = document.createElement('td'); sizeTd.textContent = formatBytes(v.size);
+    const viewsTd = document.createElement('td'); viewsTd.textContent = String(v.views || 0);
     const statusTd = document.createElement('td'); statusTd.append(badge(v.status));
     const sharedTd = document.createElement('td'); sharedTd.className = 'shared';
     sharedTd.textContent = v.sharedCount ? v.sharedCount + ' · ' + formatDate(v.lastShared) : '—';
@@ -545,12 +776,13 @@ function render() {
       actions.append(share, copyBtn, disable, del);
     }
     actionsTd.append(actions);
-    tr.append(nameTd, dateTd, sizeTd, statusTd, sharedTd, actionsTd);
+    tr.append(nameTd, dateTd, sizeTd, viewsTd, statusTd, sharedTd, actionsTd);
     rows.append(tr);
   }
   $('empty').hidden = visible.length !== 0;
   $('statTotal').textContent = videos.length;
   $('statSize').textContent = formatBytes(videos.filter(v => v.status !== 'deleted').reduce((s, v) => s + v.size, 0));
+  $('statViews').textContent = videos.reduce((s, v) => s + (v.views || 0), 0);
   $('statShared').textContent = videos.filter(v => v.sharedCount > 0).length;
   $('statDisabled').textContent = videos.filter(v => v.status === 'disabled').length;
   $('statDeleted').textContent = videos.filter(v => v.status === 'deleted').length;
