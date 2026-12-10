@@ -1841,9 +1841,28 @@ namespace recrec
         cloudButtons.Children().Append(openR2);
         cloudPanel.Children().Append(cloudButtons);
 
+        m_adminPanelButton = FlatButton(
+            Tr(L"Open admin panel", L"Abrir panel de administración"));
+        m_adminPanelButton.HorizontalAlignment(HorizontalAlignment::Stretch);
+        m_adminPanelButton.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            auto base = m_settings->cloudPublicBase;
+            while (!base.empty() && (base.back() == L'/' || base.back() == L'\\'))
+                base.pop_back();
+            if (base.empty())
+            {
+                SetStatus(Tr(L"Set the public URL to open the admin panel",
+                    L"Configura la URL pública para abrir el panel"));
+                return;
+            }
+            auto url = base + L"/admin";
+            ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        });
+        cloudPanel.Children().Append(m_adminPanelButton);
+
         auto cloudHint = Label(Tr(
-            L"Cloudflare R2 (S3 API). The bucket must allow public reads; the app creates a random link for every recording.",
-            L"Cloudflare R2 (API S3). El bucket debe permitir lectura pública; la app crea un enlace aleatorio para cada grabación."),
+            L"Cloudflare R2 (S3 API). The public URL serves the videos and the admin panel; every recording gets a random link.",
+            L"Cloudflare R2 (API S3). La URL pública sirve los vídeos y el panel de administración; cada grabación recibe un enlace aleatorio."),
             11.5, Brush(120, 120, 128));
         cloudHint.TextWrapping(TextWrapping::Wrap);
         cloudPanel.Children().Append(cloudHint);
@@ -2042,6 +2061,9 @@ namespace recrec
             m_settings->cloudSecretKey,
             m_settings->cloudPublicBase,
             m_settings->cloudPrefix };
+
+        if (m_adminPanelButton)
+            m_adminPanelButton.IsEnabled(!m_settings->cloudPublicBase.empty());
 
         if (!m_settings->cloudEnabled)
             m_cloudStatusText.Text(winrt::hstring(Tr(L"Off", L"Desactivado")));
