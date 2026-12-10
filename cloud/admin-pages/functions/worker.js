@@ -142,7 +142,7 @@ async function reconcile(env, state) {
   return state;
 }
 
-function publicList(origin, state) {
+function publicList(origin, state, quotaBytes) {
   const videos = Object.entries(state.videos)
     .map(([key, value]) => ({
       key,
@@ -165,6 +165,7 @@ function publicList(origin, state) {
     deleted: videos.filter((v) => v.status === "deleted").length,
     views: videos.reduce((sum, v) => sum + (v.views || 0), 0),
     bytes: videos.filter((v) => v.status !== "deleted").reduce((sum, v) => sum + v.size, 0),
+    quotaBytes,
   };
   return { videos, stats };
 }
@@ -215,7 +216,9 @@ async function handleApi(request, env) {
   const url = new URL(request.url);
   if (url.pathname === "/api/videos" && request.method === "GET") {
     const state = await reconcile(env, await loadState(env));
-    return json(publicList(url.origin, state));
+    const quotaBytes = Math.max(1, Number(env.STORAGE_QUOTA_GB || 10)) *
+      1024 * 1024 * 1024;
+    return json(publicList(url.origin, state, quotaBytes));
   }
   if (url.pathname === "/api/videos/action" && request.method === "POST") {
     const origin = request.headers.get("Origin");
@@ -629,6 +632,17 @@ h1 span{display:block;font-size:10px;color:#82828a;letter-spacing:.16em;text-tra
 a.ghost,button.ghost{background:transparent;border:1px solid #3a3a42;color:#d8d8de;border-radius:9px;padding:8px 12px;font:inherit;font-size:12.5px;text-decoration:none;cursor:pointer}
 button.ghost:hover,a.ghost:hover{border-color:#5a5a64}
 main{max-width:1180px;margin:0 auto;padding:24px}
+.storage{border:1px solid #29292e;border-radius:16px;background:#1b1b1e;padding:16px 18px;margin-bottom:16px}
+.storage-top{display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
+.kicker{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:#82828a;font-weight:600}
+.storage-numbers{font-size:15px;margin-top:4px}
+.storage-numbers b{font-weight:600}
+.storage-plan{color:#82828a;font-size:12px}
+.storage-pct{font-size:14px;font-weight:600;color:#6ee7a0}
+.storage-bar{height:8px;border-radius:999px;background:#232327;overflow:hidden;margin-top:10px}
+.storage-bar i{display:block;height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#22c55e,#48de72);transition:width .3s}
+.storage-bar i.over{background:linear-gradient(90deg,#f59e0b,#ef4444)}
+.storage-note{margin:8px 0 0;color:#6f6f78;font-size:11px}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-bottom:20px}
 .stat{border:1px solid #29292e;border-radius:14px;background:#1b1b1e;padding:14px 16px}
 .stat b{display:block;font-size:22px;line-height:1.2}
@@ -671,9 +685,19 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
   <a class="ghost" href="/admin/logout">Log out</a>
 </header>
 <main>
+  <section class="storage">
+    <div class="storage-top">
+      <div>
+        <div class="kicker">Storage</div>
+        <div class="storage-numbers"><b id="storageUsed">0 B</b><span> of </span><b id="storageTotal">10 GB</b><span class="storage-plan"> · R2 Free</span></div>
+      </div>
+      <div class="storage-pct" id="storagePct">0%</div>
+    </div>
+    <div class="storage-bar"><i id="storageBar"></i></div>
+    <p class="storage-note" id="storageNote">10 GB included per month on R2 Free · extra storage $0.015/GB-month.</p>
+  </section>
   <section class="stats">
     <div class="stat"><b id="statTotal">0</b><small>Videos</small></div>
-    <div class="stat"><b id="statSize">0</b><small>Storage</small></div>
     <div class="stat"><b id="statViews">0</b><small>Views</small></div>
     <div class="stat"><b id="statShared">0</b><small>Shared</small></div>
     <div class="stat"><b id="statDisabled">0</b><small>Disabled</small></div>
@@ -700,6 +724,7 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
 <div class="toast" id="toast"></div>
 <script>
 let videos = [];
+let quotaBytes = 10 * 1024 * 1024 * 1024;
 let filter = 'all';
 let query = '';
 const $ = (id) => document.getElementById(id);
@@ -781,17 +806,29 @@ function render() {
   }
   $('empty').hidden = visible.length !== 0;
   $('statTotal').textContent = videos.length;
-  $('statSize').textContent = formatBytes(videos.filter(v => v.status !== 'deleted').reduce((s, v) => s + v.size, 0));
   $('statViews').textContent = videos.reduce((s, v) => s + (v.views || 0), 0);
   $('statShared').textContent = videos.filter(v => v.sharedCount > 0).length;
   $('statDisabled').textContent = videos.filter(v => v.status === 'disabled').length;
   $('statDeleted').textContent = videos.filter(v => v.status === 'deleted').length;
+  const usedBytes = videos.filter(v => v.status !== 'deleted')
+    .reduce((s, v) => s + (v.size || 0), 0);
+  const percent = quotaBytes > 0 ? (usedBytes / quotaBytes) * 100 : 0;
+  $('storageUsed').textContent = formatBytes(usedBytes);
+  $('storageTotal').textContent = formatBytes(quotaBytes);
+  $('storagePct').textContent = (percent >= 10 ? percent.toFixed(1) : percent.toFixed(2)) + '%';
+  const storageBar = $('storageBar');
+  storageBar.style.width = Math.min(100, percent) + '%';
+  storageBar.classList.toggle('over', usedBytes > quotaBytes);
+  $('storageNote').textContent = usedBytes > quotaBytes
+    ? 'Over the ' + formatBytes(quotaBytes) + ' included · extra storage is billed at $0.015/GB-month.'
+    : formatBytes(quotaBytes) + ' included per month on R2 Free · extra storage $0.015/GB-month.';
 }
 async function load() {
   const res = await fetch('/api/videos', { credentials: 'same-origin' });
   if (res.status === 401) { location.href = '/admin'; return; }
   const data = await res.json();
   videos = data.videos || [];
+  quotaBytes = Number(data.stats && data.stats.quotaBytes) || quotaBytes;
   render();
 }
 async function act(key, action) {

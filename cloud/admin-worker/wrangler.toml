@@ -2,6 +2,9 @@ name = "recrec-admin"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 
+[vars]
+STORAGE_QUOTA_GB = "10"
+
 # R2 bucket that holds the recordings.
 [[r2_buckets]]
 binding = "BUCKET"

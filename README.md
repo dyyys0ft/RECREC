@@ -66,7 +66,9 @@ stay in the per-user settings file.
 An optional password-protected **admin panel** (Cloudflare Worker) lists every
 upload with its date and size, share counters, and the disabled and deleted
 videos. It also serves the links, so disabling or deleting a video really
-blocks it. The Worker and deployment steps live in
+blocks it. A storage bar at the top compares the used
+space with the 10 GB included in the R2 Free plan (extra storage at
+$0.015/GB-month). The Worker and deployment steps live in
 [`cloud/admin-worker`](cloud/admin-worker/README.md).
 
 Every recording link opens a branded **watch page** (`recrec`) with an HTML5

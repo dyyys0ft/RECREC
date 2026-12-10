@@ -2,6 +2,9 @@ name = "recrec"
 pages_build_output_dir = "public"
 compatibility_date = "2026-12-01"
 
+[vars]
+STORAGE_QUOTA_GB = "10"
+
 [[r2_buckets]]
 binding = "BUCKET"
 bucket_name = "recrec"
