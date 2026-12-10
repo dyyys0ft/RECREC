@@ -75,9 +75,16 @@ res = await call("/api/videos", {}, cookie);
 let list = await res.json();
 check("list videos", res.status === 200 && list.videos.length === 1 && list.videos[0].views === 0, JSON.stringify(list.stats));
 
+res = await call("/api/videos/action", { method: "POST", body: JSON.stringify({ key, action: "title", title: "My Demo Title" }), headers: { "content-type": "application/json" } }, cookie);
+const titleData = await res.json();
+check("title action", res.status === 200 && titleData.title === "My Demo Title");
+res = await call("/api/videos", {}, cookie);
+list = await res.json();
+check("title in list", list.videos[0].title === "My Demo Title");
+
 res = await call("/" + key);
 let html = await res.text();
-check("watch page", res.status === 200 && html.includes("<video") && html.includes("recrec") && html.includes("Transcripción"), res.status + " " + html.length);
+check("watch page", res.status === 200 && html.includes("<video") && html.includes("recrec") && html.includes("Transcripción") && html.includes("My Demo Title"), res.status + " " + html.length);
 res = await call("/" + key);
 html = await res.text();
 check("watch page counts views", html.includes("2 vistas"), html.match(/\d+ vistas/)?.[0] || "no views");

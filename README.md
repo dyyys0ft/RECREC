@@ -73,7 +73,9 @@ $0.015/GB-month). The Worker and deployment steps live in
 
 Every recording link opens a branded **watch page** (`recrec`) with an HTML5
 player, a seek bar, a view counter and a right-hand transcription panel
-(placeholder for now). The admin panel shows the view count for every video.
+(placeholder for now). The admin panel shows the view count for every video. Videos can be renamed from the admin panel; the custom
+title is used on the watch page and in the admin list, while the R2 key stays
+underneath.
 
 ## Pipeline
 

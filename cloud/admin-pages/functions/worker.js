@@ -147,6 +147,7 @@ function publicList(origin, state, quotaBytes) {
     .map(([key, value]) => ({
       key,
       name: key.split("/").pop(),
+      title: value.title || null,
       uploaded: value.uploaded || null,
       size: value.size || 0,
       status: value.status || "active",
@@ -233,6 +234,12 @@ async function handleApi(request, env) {
     if (!state.videos[key]) return json({ error: "not found" }, 404);
     const record = state.videos[key];
 
+    if (action === "title") {
+      const title = String(body.title || "").trim().slice(0, 120);
+      record.title = title || null;
+      await saveState(env, state);
+      return json({ ok: true, title: record.title });
+    }
     if (action === "share") {
       record.sharedCount = (record.sharedCount || 0) + 1;
       record.lastShared = new Date().toISOString();
@@ -344,7 +351,8 @@ function formatWatchDate(iso) {
 
 function watchPage(record, key, origin) {
   const name = key.split("/").pop();
-  const safeName = escapeHtml(name);
+  const displayTitle = (record.title || "").trim() || name;
+  const safeTitle = escapeHtml(displayTitle);
   const safeKey = escapeHtml(key);
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
   const streamUrl = origin.replace(/\/$/, "") + "/stream/" + encodedKey;
@@ -356,7 +364,7 @@ function watchPage(record, key, origin) {
   return `<!doctype html>
 <html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>recrec · ${safeName}</title>
+<title>recrec · ${safeTitle}</title>
 <link rel="icon" href="data:,">
 <style>
 :root{color-scheme:dark}
@@ -417,7 +425,7 @@ footer{text-align:center;color:#5f5f68;font-size:11px;margin-top:24px}
     <section class="playerCard">
       <video id="player" controls playsinline preload="metadata" src="${streamUrl}"></video>
       <div class="meta">
-        <h1>${safeName}</h1>
+        <h1>${safeTitle}</h1>
         <div class="line"><span>${viewLabel}</span><span class="sep">·</span>
           <span>${uploaded}</span><span class="sep">·</span><span>${size}</span></div>
         <p>Grabado con <strong>recrec</strong>.</p>
@@ -773,7 +781,7 @@ function render() {
     const tr = document.createElement('tr');
     const nameTd = document.createElement('td');
     nameTd.className = 'name';
-    const file = document.createElement('div'); file.className = 'file'; file.textContent = v.name;
+    const file = document.createElement('div'); file.className = 'file'; file.textContent = v.title || v.name;
     const key = document.createElement('div'); key.className = 'key'; key.textContent = v.key;
     nameTd.append(file, key);
     const dateTd = document.createElement('td'); dateTd.textContent = formatDate(v.uploaded);
@@ -784,6 +792,10 @@ function render() {
     sharedTd.textContent = v.sharedCount ? v.sharedCount + ' · ' + formatDate(v.lastShared) : '—';
     const actionsTd = document.createElement('td');
     const actions = document.createElement('div'); actions.className = 'actions';
+    const rename = document.createElement('button');
+    rename.textContent = 'Rename';
+    rename.onclick = () => renameVideo(v);
+    actions.append(rename);
     if (v.status !== 'deleted') {
       const share = document.createElement('button');
       share.className = 'primary'; share.textContent = 'Share';
@@ -831,11 +843,16 @@ async function load() {
   quotaBytes = Number(data.stats && data.stats.quotaBytes) || quotaBytes;
   render();
 }
-async function act(key, action) {
+function renameVideo(v) {
+  const value = prompt('Video title', v.title || v.name);
+  if (value === null) return;
+  act(v.key, 'title', { title: value });
+}
+async function act(key, action, extra) {
   const res = await fetch('/api/videos/action', {
     method: 'POST', credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ key, action })
+    body: JSON.stringify(Object.assign({ key, action }, extra || {}))
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) { showToast(data.error || 'Action failed'); return; }
