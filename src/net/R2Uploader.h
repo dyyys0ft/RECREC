@@ -33,4 +33,9 @@ namespace recrec
     CloudUploadResult UploadToCloud(CloudConfig const& config,
         std::wstring const& filePath,
         std::function<void(double)> const& progress);
+
+    // Small private object (admin auth/state JSON).
+    bool PutCloudObject(CloudConfig const& config, std::wstring const& key,
+        std::string const& body, std::string const& contentType,
+        std::wstring& error);
 }

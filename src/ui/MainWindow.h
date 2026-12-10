@@ -52,6 +52,7 @@ namespace recrec
         void UploadNextCloudFile();
         void RefreshCloudStatus();
         void CopyLastCloudLink();
+        void OpenAdminPanel();
         void OnCountdownTick();
         void ShowHud();
         void HideHud();
@@ -77,6 +78,7 @@ namespace recrec
         void PromptTranscribeRecording(std::wstring const& path);
         winrt::fire_and_forget ShowSettings();
         winrt::fire_and_forget ShowInfo();
+        winrt::fire_and_forget ShowAdminPasswordDialog();
         void CheckForUpdates(bool manual = true);
         void ScheduleUpdateChecks();
         winrt::fire_and_forget ShowUpdateAvailable(
@@ -110,6 +112,7 @@ namespace recrec
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_cloudStatusText{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Button m_cloudCopyButton{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Button m_adminPanelButton{ nullptr };
+        bool m_adminAuthBusy = false;
         std::wstring m_lastCloudLink;
         bool m_uploading = false;
         std::deque<std::wstring> m_uploadQueue;

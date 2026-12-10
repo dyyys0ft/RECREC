@@ -38,6 +38,7 @@ set(RECREC_SOURCES
     src/app/RecordingController.cpp
     src/app/Updater.cpp
     src/app/Settings.cpp
+    src/app/AdminAuth.cpp
     src/app/Transcriber.cpp
     src/app/Localization.cpp
     src/app/HardwareInfo.cpp

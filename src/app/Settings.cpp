@@ -222,6 +222,8 @@ namespace recrec
                     settings.cloudPublicBase = json.GetNamedString(L"cloudPublicBase").c_str();
                 if (json.HasKey(L"cloudPrefix"))
                     settings.cloudPrefix = json.GetNamedString(L"cloudPrefix").c_str();
+                if (json.HasKey(L"cloudAdminPassword"))
+                    settings.cloudAdminPassword = json.GetNamedString(L"cloudAdminPassword").c_str();
             }
             catch (...)
             {
@@ -319,6 +321,8 @@ namespace recrec
         json.SetNamedValue(L"cloudSecretKey", JsonValue::CreateStringValue(winrt::hstring(cloudSecretKey)));
         json.SetNamedValue(L"cloudPublicBase", JsonValue::CreateStringValue(winrt::hstring(cloudPublicBase)));
         json.SetNamedValue(L"cloudPrefix", JsonValue::CreateStringValue(winrt::hstring(cloudPrefix)));
+        json.SetNamedValue(L"cloudAdminPassword",
+            JsonValue::CreateStringValue(winrt::hstring(cloudAdminPassword)));
 
         WriteFile(ConfigPath(), winrt::to_string(json.Stringify()));
     }

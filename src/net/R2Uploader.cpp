@@ -702,4 +702,59 @@ namespace recrec
         Log(L"Cloud: uploaded (multipart) " + result.url);
         return result;
     }
+
+    bool PutCloudObject(CloudConfig const& config, std::wstring const& key,
+        std::string const& body, std::string const& contentType,
+        std::wstring& error)
+    {
+        if (config.endpoint.empty() || config.bucket.empty() ||
+            config.accessKey.empty() || config.secretKey.empty())
+        {
+            error = L"Faltan datos de Cloudflare R2";
+            return false;
+        }
+
+        Endpoint endpoint;
+        if (!ParseEndpoint(config.endpoint, endpoint, error))
+            return false;
+        auto bucket = TrimSlashes(config.bucket);
+        if (endpoint.basePath == bucket)
+            endpoint.basePath.clear();
+        auto objectPath = endpoint.basePath.empty()
+            ? L"/" + bucket + L"/" + key
+            : L"/" + endpoint.basePath + L"/" + bucket + L"/" + key;
+        auto canonicalUri = Narrow(objectPath);
+
+        HttpHandle session(WinHttpOpen(L"recrec/1.0",
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+            WINHTTP_NO_PROXY_BYPASS, 0));
+        if (!session.value)
+        {
+            error = HttpErrorText(L"No se pudo iniciar WinHTTP");
+            return false;
+        }
+        WinHttpSetTimeouts(session.value, 15000, 15000, 60000, 60000);
+
+        std::string dateStamp;
+        auto amzDate = AmzDateNow(dateStamp);
+        auto authorization = Sign(config.accessKey, config.secretKey,
+            endpoint.hostHeader, "PUT", canonicalUri, "", amzDate, dateStamp);
+
+        Response response;
+        if (!DoRequest(session.value, endpoint, "PUT", objectPath, amzDate,
+                authorization, contentType, body.data(),
+                static_cast<DWORD>(body.size()), L"", 0, 0, {}, response,
+                error))
+            return false;
+
+        if (response.status < 200 || response.status >= 300)
+        {
+            error = L"R2 respondió " + std::to_wstring(response.status) +
+                L": " + Wide(response.body.substr(0, 300));
+            return false;
+        }
+
+        Log(L"Cloud: wrote " + key);
+        return true;
+    }
 }

@@ -1,4 +1,5 @@
 import worker from "./worker.js";
+import { createHash } from "node:crypto";
 
 class MockR2 {
   constructor() { this.map = new Map(); }
@@ -130,6 +131,18 @@ res = await call("/api/videos");
 check("api requires auth", res.status === 401);
 res = await call("/_admin/state.json");
 check("state is not served", res.status === 404);
+
+const salt = "test-salt";
+const filePassword = "file-pass";
+const fileHash = createHash("sha256").update(salt + filePassword).digest("hex");
+await bucket.put("_admin/auth.json", JSON.stringify({ version: 1, salt, hash: fileHash, sessionSecret: "file-secret" }));
+res = await call("/admin/login", { method: "POST", body: new URLSearchParams({ password: filePassword }), headers: { "content-type": "application/x-www-form-urlencoded" } });
+const fileCookie = (res.headers.get("set-cookie") || "").split(";")[0];
+check("auth file login", res.status === 302 && fileCookie.startsWith("recrec_admin="));
+res = await call("/api/videos", {}, fileCookie);
+check("auth file session", res.status === 200);
+res = await call("/admin/login", { method: "POST", body: new URLSearchParams({ password: "test-pass" }), headers: { "content-type": "application/x-www-form-urlencoded" } });
+check("env password ignored when auth file exists", res.status === 401);
 
 console.log(failures === 0 ? "ALL LOCAL TESTS PASSED" : failures + " FAILURES");
 process.exit(failures === 0 ? 0 : 1);

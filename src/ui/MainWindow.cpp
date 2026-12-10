@@ -5,6 +5,7 @@
 
 #include "app/RecordingController.h"
 #include "app/Localization.h"
+#include "app/AdminAuth.h"
 #include "net/R2Uploader.h"
 #include "ui/CloudSettingsDialog.h"
 #include "app/Transcriber.h"
@@ -1846,23 +1847,13 @@ namespace recrec
         m_adminPanelButton.HorizontalAlignment(HorizontalAlignment::Stretch);
         m_adminPanelButton.Click([this](auto const&, RoutedEventArgs const&)
         {
-            auto base = m_settings->cloudPublicBase;
-            while (!base.empty() && (base.back() == L'/' || base.back() == L'\\'))
-                base.pop_back();
-            if (base.empty())
-            {
-                SetStatus(Tr(L"Set the public URL to open the admin panel",
-                    L"Configura la URL pública para abrir el panel"));
-                return;
-            }
-            auto url = base + L"/admin";
-            ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            OpenAdminPanel();
         });
         cloudPanel.Children().Append(m_adminPanelButton);
 
         auto cloudHint = Label(Tr(
-            L"Cloudflare R2 (S3 API). The public URL serves the videos and the admin panel; every recording gets a random link.",
-            L"Cloudflare R2 (API S3). La URL pública sirve los vídeos y el panel de administración; cada grabación recibe un enlace aleatorio."),
+            L"Cloudflare R2 (S3 API). The public URL serves the videos and the admin panel; every recording gets a random link. RECREC generates the admin password the first time you open the panel.",
+            L"Cloudflare R2 (API S3). La URL pública sirve los vídeos y el panel de administración; cada grabación recibe un enlace aleatorio. RECREC genera la contraseña del panel la primera vez que lo abres."),
             11.5, Brush(120, 120, 128));
         cloudHint.TextWrapping(TextWrapping::Wrap);
         cloudPanel.Children().Append(cloudHint);
@@ -2063,7 +2054,8 @@ namespace recrec
             m_settings->cloudPrefix };
 
         if (m_adminPanelButton)
-            m_adminPanelButton.IsEnabled(!m_settings->cloudPublicBase.empty());
+            m_adminPanelButton.IsEnabled(
+                !m_settings->cloudPublicBase.empty() && !m_adminAuthBusy);
 
         if (!m_settings->cloudEnabled)
             m_cloudStatusText.Text(winrt::hstring(Tr(L"Off", L"Desactivado")));
@@ -2084,6 +2076,188 @@ namespace recrec
         CopyTextToClipboard(m_lastCloudLink);
         SetStatus(Tr(L"Link copied to the clipboard",
             L"Enlace copiado al portapapeles"));
+    }
+
+    void MainWindow::OpenAdminPanel()
+    {
+        auto base = m_settings->cloudPublicBase;
+        while (!base.empty() && (base.back() == L'/' || base.back() == L'\\'))
+            base.pop_back();
+        if (base.empty())
+        {
+            SetStatus(Tr(L"Set the public URL to open the admin panel",
+                L"Configura la URL pública para abrir el panel"));
+            return;
+        }
+        if (m_adminAuthBusy)
+            return;
+
+        if (!m_settings->cloudAdminPassword.empty())
+        {
+            ShowAdminPasswordDialog();
+            return;
+        }
+
+        CloudConfig config{
+            m_settings->cloudEndpoint,
+            m_settings->cloudBucket,
+            m_settings->cloudAccessKey,
+            m_settings->cloudSecretKey,
+            m_settings->cloudPublicBase,
+            m_settings->cloudPrefix };
+        if (!CloudConfigComplete(config))
+        {
+            SetStatus(Tr(
+                L"Complete the R2 connection to generate the admin password",
+                L"Completa la conexión con R2 para generar la contraseña"));
+            return;
+        }
+
+        m_adminAuthBusy = true;
+        if (m_adminPanelButton)
+            m_adminPanelButton.IsEnabled(false);
+        SetStatus(Tr(L"Generating admin password",
+            L"Generando contraseña de administración"));
+
+        std::thread([this, config]
+        {
+            auto auth = GenerateAdminAuth();
+            std::wstring error = auth.error;
+            bool ok = auth.ok;
+            if (ok)
+            {
+                ok = PutCloudObject(config, L"_admin/auth.json", auth.json,
+                    "application/json", error);
+            }
+
+            m_window.DispatcherQueue().TryEnqueue([this, ok, auth, error]
+            {
+                m_adminAuthBusy = false;
+                if (m_shuttingDown)
+                    return;
+
+                if (m_adminPanelButton)
+                    m_adminPanelButton.IsEnabled(
+                        !m_settings->cloudPublicBase.empty());
+
+                if (!ok)
+                {
+                    SetStatus(Tr(L"Could not create the admin password: ",
+                        L"No se pudo crear la contraseña de administración: ") +
+                        error);
+                    Log(L"Admin auth: " + error);
+                    return;
+                }
+
+                m_settings->cloudAdminPassword = auth.password;
+                m_settings->Save();
+                RefreshCloudStatus();
+                SetStatus(Tr(L"Admin password ready",
+                    L"Contraseña de administración lista"));
+                Log(L"Admin auth: password generated");
+                ShowAdminPasswordDialog();
+            });
+        }).detach();
+    }
+
+    winrt::fire_and_forget MainWindow::ShowAdminPasswordDialog()
+    {
+        auto base = m_settings->cloudPublicBase;
+        while (!base.empty() && (base.back() == L'/' || base.back() == L'\\'))
+            base.pop_back();
+        auto password = m_settings->cloudAdminPassword;
+        if (base.empty() || password.empty())
+            co_return;
+
+        auto url = base + L"/admin";
+
+        auto dialog = ContentDialog();
+        dialog.XamlRoot(m_window.Content().XamlRoot());
+        dialog.Title(box_value(winrt::hstring(
+            Tr(L"Admin panel", L"Panel de administración"))));
+        dialog.PrimaryButtonText(winrt::hstring(
+            Tr(L"Copy & open", L"Copiar y abrir")));
+        dialog.SecondaryButtonText(winrt::hstring(
+            Tr(L"New password", L"Contraseña nueva")));
+        dialog.CloseButtonText(winrt::hstring(Tr(L"Close", L"Cerrar")));
+        dialog.DefaultButton(ContentDialogButton::Primary);
+
+        auto panel = StackPanel();
+        panel.Spacing(10);
+        panel.Width(440);
+
+        auto intro = Label(Tr(
+            L"Use this password to sign in to the admin panel.",
+            L"Usa esta contraseña para entrar al panel de administración."),
+            12, Brush(245, 245, 247));
+        intro.TextWrapping(TextWrapping::Wrap);
+        panel.Children().Append(intro);
+
+        auto passwordBox = Border();
+        passwordBox.Background(Brush(27, 27, 30));
+        passwordBox.BorderBrush(Brush(41, 41, 46));
+        passwordBox.BorderThickness(Thickness{ 1, 1, 1, 1 });
+        passwordBox.CornerRadius(CornerRadius{ 10, 10, 10, 10 });
+        passwordBox.Padding(Thickness{ 12, 10, 12, 10 });
+        auto passwordText = TextBlock();
+        passwordText.Text(password);
+        passwordText.FontFamily(FontFamily(L"Consolas"));
+        passwordText.FontSize(16);
+        passwordText.Foreground(Brush(110, 231, 160));
+        passwordText.IsTextSelectionEnabled(true);
+        passwordBox.Child(passwordText);
+        panel.Children().Append(passwordBox);
+
+        auto copyRow = StackPanel();
+        copyRow.Orientation(Orientation::Horizontal);
+        copyRow.Spacing(8);
+        auto copyButton = Button();
+        copyButton.Content(box_value(winrt::hstring(
+            Tr(L"Copy password", L"Copiar contraseña"))));
+        auto copyStatus = Label(L"", 11, Brush(110, 231, 160));
+        copyStatus.VerticalAlignment(VerticalAlignment::Center);
+        copyButton.Click([password, copyStatus](auto const&, RoutedEventArgs const&)
+        {
+            CopyTextToClipboard(password);
+            copyStatus.Text(winrt::hstring(Tr(L"Copied", L"Copiada")));
+        });
+        copyRow.Children().Append(copyButton);
+        copyRow.Children().Append(copyStatus);
+        panel.Children().Append(copyRow);
+
+        auto linkLabel = Label(url, 11, Brush(152, 152, 160));
+        linkLabel.TextWrapping(TextWrapping::Wrap);
+        linkLabel.IsTextSelectionEnabled(true);
+        panel.Children().Append(linkLabel);
+
+        auto hint = Label(Tr(
+            L"The password is generated by RECREC and stored in R2 as a hash. "
+            L"It stays in the app settings so you can see it again. A new "
+            L"password invalidates the previous one.",
+            L"La contraseña la genera RECREC y se guarda en R2 como hash. "
+            L"Queda en los ajustes de la app para que puedas verla de nuevo. "
+            L"Una contraseña nueva invalida la anterior."),
+            10.5, Brush(152, 152, 160));
+        hint.TextWrapping(TextWrapping::Wrap);
+        panel.Children().Append(hint);
+
+        dialog.Content(panel);
+        auto result = co_await dialog.ShowAsync();
+
+        if (result == ContentDialogResult::Secondary)
+        {
+            m_settings->cloudAdminPassword.clear();
+            m_settings->Save();
+            OpenAdminPanel();
+            co_return;
+        }
+
+        if (result == ContentDialogResult::Primary)
+        {
+            CopyTextToClipboard(password);
+            ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr,
+                SW_SHOWNORMAL);
+        }
     }
 
     void MainWindow::StartCloudUpload(std::wstring const& path)

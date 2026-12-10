@@ -63,6 +63,7 @@ namespace recrec
         std::wstring cloudSecretKey;
         std::wstring cloudPublicBase;
         std::wstring cloudPrefix = L"recrec";
+        std::wstring cloudAdminPassword;
 
         static Settings Load();
         void Save() const;
