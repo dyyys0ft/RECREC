@@ -289,6 +289,9 @@ function baseHeaders(object) {
 }
 
 async function serveVideo(request, env, url) {
+  if (url.pathname === "/" || url.pathname === "") {
+    return new Response(null, { status: 302, headers: { "Location": "/admin", "Cache-Control": "no-store" } });
+  }
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response("Method not allowed", { status: 405, headers: { "allow": "GET, HEAD" } });
   }
