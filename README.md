@@ -16,6 +16,10 @@ the existing projects so nothing is overwritten.
   <img src="docs/screenshots/recrec-cloud-dialog.png" alt="Cloudflare R2 configuration" width="620">
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/recrec-admin.png" alt="RECREC video admin panel" width="900">
+</p>
+
 ## Stack
 
 | Technology | Location | Purpose |
@@ -54,6 +58,12 @@ automatically. Configure the endpoint, bucket, API token and public URL in
 in the background, copies the public link and keeps the local file. Files over
 3 GB use multipart upload. The feature is off by default and the credentials
 stay in the per-user settings file.
+
+An optional password-protected **admin panel** (Cloudflare Worker) lists every
+upload with its date and size, share counters, and the disabled and deleted
+videos. It also serves the links, so disabling or deleting a video really
+blocks it. The Worker and deployment steps live in
+[`cloud/admin-worker`](cloud/admin-worker/README.md).
 
 ## Pipeline
 

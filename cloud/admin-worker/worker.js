@@ -344,6 +344,7 @@ function loginPage(error, status) {
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RECREC Admin</title>
+<link rel="icon" href="data:,">
 <style>
 :root{color-scheme:dark}
 *{box-sizing:border-box}
@@ -382,6 +383,7 @@ function adminPage() {
 <html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RECREC Admin</title>
+<link rel="icon" href="data:,">
 <style>
 :root{color-scheme:dark}
 *{box-sizing:border-box}
@@ -535,7 +537,7 @@ function render() {
       const del = document.createElement('button');
       del.className = 'danger'; del.textContent = 'Delete';
       del.onclick = () => {
-        if (confirm('Delete this video permanently?\n\n' + v.name + '\n\nThe link will stop working.')) act(v.key, 'delete');
+        if (confirm('Delete this video permanently?\\n\\n' + v.name + '\\n\\nThe link will stop working.')) act(v.key, 'delete');
       };
       actions.append(share, copyBtn, disable, del);
     }
