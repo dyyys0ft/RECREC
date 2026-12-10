@@ -7,7 +7,7 @@ todavía no tiene Cloudflare configurado. Al terminar tendrás:
 - Un **panel de administración** con contraseña para ver, compartir, desactivar
   o borrar vídeos.
 - Un **visor web** con contador de visitas, botón para copiar el enlace y la
-  transcripción con tiempos por palabra.
+  transcripción agrupada en bloques de tiempo con búsqueda.
 - Transcripción local con **Hex** (sin subir el audio a ningún servidor).
 
 Hay dos caminos:
@@ -253,8 +253,10 @@ grabación. La carpeta contiene el vídeo, la transcripción y las capturas.
    diálogo de idioma.
 3. RECREC ejecuta Hex, guarda `<vídeo>.txt` y `<vídeo>.mp4.json` en la misma
    carpeta del vídeo (junto a las capturas), y sube el JSON al bucket.
-4. El visor muestra las frases con su tiempo, un buscador y los botones
-   **Copiar con tiempos** y **Copiar texto**.
+4. El visor agrupa el texto en bloques de 5 segundos (o de 2-3 segundos si
+   hay mucho texto) y muestra el tiempo al lado de cada bloque. Puedes pulsar
+   un bloque para saltar a ese momento, buscar una palabra y usar **Copiar con
+   tiempos** o **Copiar texto**.
 
 La primera transcripción descarga Parakeet v3 (unos 739 MB), el modelo que
 detecta el idioma. Es una descarga única; después funciona sin conexión.

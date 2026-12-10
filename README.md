@@ -91,8 +91,10 @@ and deployment steps live in
 [`cloud/admin-worker`](cloud/admin-worker/README.md).
 
 Every recording link opens a branded **watch page** (`recrec`) with an HTML5
-player, a seek bar, a view counter and a right-hand transcription panel
-(placeholder for now). The admin panel shows the view count for every video. Videos can be renamed from the admin panel; the custom
+player, a seek bar, a view counter and a right-hand transcription panel. The
+transcript groups the text into 5-second blocks (2–3 seconds when the text is
+dense) and shows the timestamp next to each block; click a block to seek,
+search for a word, copy with timestamps or copy the plain text. The admin panel shows the view count for every video. Videos can be renamed from the admin panel; the custom
 title is used on the watch page and in the admin list, while the R2 key stays
 underneath.
 
@@ -387,8 +389,9 @@ The `.json` contains the transcript, segments and every word with its
   `.json` and the `screenshot-*.png` files stay together.
 - Manual files save the transcription next to the input file.
 - When the video was uploaded to R2, RECREC uploads `<key>.json` next to it;
-  the watch page reads `/transcript/<key>` and shows the phrases with
-  clickable timestamps and a word search box.
+  the watch page reads `/transcript/<key>` and shows the text in 5-second
+  blocks (2–3 seconds when dense) with clickable timestamps and a word search
+  box.
 
 The folder containing the result is opened when the transcription finishes.
 

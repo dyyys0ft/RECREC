@@ -157,9 +157,17 @@ function videoUrl(origin, key) {
 async function reconcile(env, state) {
   let cursor;
   let changed = false;
+  for (const key of Object.keys(state.videos)) {
+    if (!isVideoKey(key)) {
+      delete state.videos[key];
+      changed = true;
+    }
+  }
   do {
     const page = await env.BUCKET.list({ prefix: VIDEO_PREFIX, cursor, limit: 1000 });
     for (const object of page.objects) {
+      if (!isVideoKey(object.key))
+        continue;
       const existing = state.videos[object.key];
       if (!existing) {
         state.videos[object.key] = {
@@ -182,8 +190,14 @@ async function reconcile(env, state) {
   return state;
 }
 
+function isVideoKey(key) {
+  return typeof key === "string" && key.startsWith(VIDEO_PREFIX) &&
+    key.toLowerCase().endsWith(".mp4");
+}
+
 function publicList(origin, state, quotaBytes) {
   const videos = Object.entries(state.videos)
+    .filter(([key]) => isVideoKey(key))
     .map(([key, value]) => ({
       key,
       name: key.split("/").pop(),
@@ -326,7 +340,7 @@ async function serveWatch(request, env, url) {
   let key;
   try { key = decodeURIComponent(url.pathname.replace(/^\/+/, "")); }
   catch { return new Response("Bad request", { status: 400 }); }
-  if (!key.startsWith(VIDEO_PREFIX) || key.length > 512) return notFoundPage();
+  if (!isVideoKey(key) || key.length > 512) return notFoundPage();
 
   const state = await loadState(env);
   let record = state.videos[key];
@@ -374,7 +388,7 @@ async function serveTranscript(request, env, url, keyPath) {
   let key;
   try { key = decodeURIComponent((keyPath || "").replace(/^\/+/, "")); }
   catch { return new Response("Bad request", { status: 400 }); }
-  if (!key.startsWith(VIDEO_PREFIX) || key.length > 512) {
+  if (!isVideoKey(key) || key.length > 512) {
     return new Response("Not found", { status: 404 });
   }
   const state = await loadState(env);
@@ -489,7 +503,7 @@ h1{font-size:17px;margin:0 0 4px;overflow-wrap:anywhere;font-weight:600}
 .transcript-tools button:hover{border-color:#55555f}
 .transcript-tools button:disabled{opacity:.45;cursor:default}
 .transcript-box{padding:6px 16px 16px;overflow:auto;color:#b8b8c0;font-size:12.5px}
-.seg{display:grid;grid-template-columns:54px 1fr;gap:10px;padding:9px 0;
+.seg{display:grid;grid-template-columns:64px 1fr;gap:10px;padding:9px 0;
   border-bottom:1px solid #222227;cursor:pointer}
 .seg:last-child{border-bottom:0}
 .seg:hover{background:#1c1c20}
@@ -560,13 +574,14 @@ let transcriptData = null;
 let pollTimer = null;
 let pollDeadline = 0;
 
-function fmtTime(ms) {
+function fmtClock(ms) {
   const total = Math.max(0, Math.floor(Number(ms) || 0));
-  const m = Math.floor(total / 60000);
+  const h = Math.floor(total / 3600000);
+  const m = Math.floor((total % 3600000) / 60000);
   const s = Math.floor((total % 60000) / 1000);
-  const cs = Math.floor((total % 1000) / 10);
-  return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0') + '.' +
-    String(cs).padStart(2, '0');
+  if (h > 0) return String(h) + ':' + String(m).padStart(2, '0') + ':' +
+    String(s).padStart(2, '0');
+  return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
 }
 function escapeText(text) {
   return String(text).replace(/[&<>"']/g, (c) => ({
@@ -579,27 +594,75 @@ function highlight(text, query) {
   const q = query.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&');
   return escaped.replace(new RegExp('(' + q + ')', 'ig'), '<mark>$1</mark>');
 }
-function transcriptItems() {
-  if (!transcriptData) return [];
-  const segments = Array.isArray(transcriptData.segments) ? transcriptData.segments : [];
-  const words = Array.isArray(transcriptData.words) ? transcriptData.words : [];
-  if (segments.length) return segments;
-  const items = [];
-  for (let i = 0; i < words.length; i += 12) {
-    const group = words.slice(i, i + 12);
-    items.push({ text: group.map(w => w.text).join(' '),
-      startMs: group[0].startMs, endMs: group[group.length - 1].endMs });
+function bucketDensity(words, seconds) {
+  const size = seconds * 1000;
+  const buckets = new Map();
+  for (const word of words) {
+    const index = Math.floor((Number(word.startMs) || 0) / size);
+    const entry = buckets.get(index) || { words: 0, chars: 0 };
+    entry.words += 1;
+    entry.chars += String(word.text || '').length + 1;
+    buckets.set(index, entry);
   }
-  return items;
+  let maxWords = 0;
+  let maxChars = 0;
+  for (const entry of buckets.values()) {
+    maxWords = Math.max(maxWords, entry.words);
+    maxChars = Math.max(maxChars, entry.chars);
+  }
+  return { maxWords, maxChars };
+}
+function chooseBucketSeconds(words) {
+  const limits = [
+    { seconds: 5, words: 14, chars: 120 },
+    { seconds: 3, words: 10, chars: 90 },
+    { seconds: 2, words: 8, chars: 70 }
+  ];
+  for (const limit of limits) {
+    const density = bucketDensity(words, limit.seconds);
+    if (density.maxWords <= limit.words && density.maxChars <= limit.chars)
+      return limit.seconds;
+  }
+  return 2;
+}
+function transcriptBuckets() {
+  if (!transcriptData) return [];
+  const words = Array.isArray(transcriptData.words) ? transcriptData.words : [];
+  if (words.length) {
+    const seconds = chooseBucketSeconds(words);
+    const size = seconds * 1000;
+    const buckets = new Map();
+    for (const word of words) {
+      const start = Number(word.startMs) || 0;
+      const index = Math.floor(start / size);
+      const bucket = buckets.get(index) || { startMs: index * size, words: [] };
+      bucket.words.push(word);
+      buckets.set(index, bucket);
+    }
+    return Array.from(buckets.values())
+      .sort((a, b) => a.startMs - b.startMs)
+      .map(bucket => ({
+        startMs: bucket.startMs,
+        endMs: bucket.startMs + size,
+        text: bucket.words.map(word => word.text).join(' ')
+      }));
+  }
+  const segments = Array.isArray(transcriptData.segments) ? transcriptData.segments : [];
+  if (segments.length) return segments;
+  if (transcriptData.transcript) {
+    return [{ startMs: 0, endMs: Number(transcriptData.durationMs) || 0,
+      text: transcriptData.transcript }];
+  }
+  return [];
 }
 function timedTranscriptText() {
-  return transcriptItems().map(item =>
-    '[' + fmtTime(item.startMs) + '] ' + item.text).join('\\n');
+  return transcriptBuckets().map(bucket =>
+    '[' + fmtClock(bucket.startMs) + '] ' + bucket.text).join('\\n');
 }
 function plainTranscriptText() {
   if (!transcriptData) return '';
   if (transcriptData.transcript) return transcriptData.transcript;
-  return transcriptItems().map(item => item.text).join(' ');
+  return transcriptBuckets().map(bucket => bucket.text).join(' ');
 }
 async function copyTranscriptText(text, button) {
   if (!text) return;
@@ -619,7 +682,7 @@ function setTranscriptCopyEnabled(enabled) {
 function renderTranscript() {
   if (!transcriptData) return;
   const query = transcriptSearch.value.trim();
-  const items = transcriptItems();
+  const items = transcriptBuckets();
   const visible = query
     ? items.filter(item => String(item.text).toLowerCase().includes(query.toLowerCase()))
     : items;
@@ -631,7 +694,7 @@ function renderTranscript() {
   transcriptBox.innerHTML = visible.map(item => {
     const start = Number(item.startMs) || 0;
     return '<div class="seg" data-start="' + start + '" role="button" tabindex="0">' +
-      '<time>' + fmtTime(start) + '</time><p>' + highlight(item.text, query) +
+      '<time>' + fmtClock(start) + '</time><p>' + highlight(item.text, query) +
       '</p></div>';
   }).join('');
   transcriptBox.querySelectorAll('.seg').forEach(row => {
@@ -777,7 +840,7 @@ async function serveVideo(request, env, url, keyPath) {
   let key;
   try { key = decodeURIComponent((keyPath || url.pathname).replace(/^\/+/, "")); }
   catch { return new Response("Bad request", { status: 400 }); }
-  if (!key.startsWith(VIDEO_PREFIX) || key.length > 512) {
+  if (!isVideoKey(key) || key.length > 512) {
     return new Response("Not found", { status: 404 });
   }
 
