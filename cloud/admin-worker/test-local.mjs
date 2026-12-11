@@ -118,6 +118,8 @@ res = await call("/admin", {}, cookie);
 const adminHtml = await res.text();
 check("admin has swipe cut selector", adminHtml.includes('id="cutBar"') &&
   adminHtml.includes('id="cutInThumb"') && adminHtml.includes("qualityText"));
+check("admin has preview and manual upload", adminHtml.includes('id="previewModal"') &&
+  adminHtml.includes("function openPreview") && adminHtml.includes('id="uploadModal"'));
 
 res = await call("/" + key);
 let html = await res.text();

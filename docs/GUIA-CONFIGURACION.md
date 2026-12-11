@@ -101,7 +101,13 @@ pulsas **Open admin panel**. También puedes rotarla con **New password**.
 
 ![Panel de administración](screenshots/recrec-admin.png)
 
-Cada vídeo activo tiene un botón **Edit**. Abre un editor con el reproductor y
+Cada vídeo activo tiene un botón **Preview** que abre el reproductor dentro del
+panel, con la calidad del archivo y los botones **Open watch page**, **Copy
+link** y **Close**. No hace falta abrir el visor público para comprobar un vídeo.
+
+![Vista previa del vídeo dentro del panel](screenshots/recrec-admin-preview.png)
+
+También tiene un botón **Edit**. Abre un editor con el reproductor y
 una barra con dos tiradores, **In** y **Out**: arrástralos (o toca la barra) y
 el vídeo salta a ese punto para previsualizar el corte. Los campos numéricos
 muestran el tiempo exacto y los botones **Set from playhead** fijan cada punto
@@ -146,8 +152,8 @@ que funciona aunque las subidas automáticas necesiten credenciales nuevas.
 1. Graba algo con RECREC.
 2. Al terminar la subida, RECREC abre solo el visor en el navegador.
 3. En el visor, al lado del título, tienes **Copiar enlace**.
-4. En el panel verás el vídeo, sus visitas y los botones **Play**, **Share**,
-   **Copy link**, **Disable** y **Delete**.
+4. En el panel verás el vídeo, sus visitas y los botones **Preview**, **Edit**,
+   **Share**, **Copy link**, **Disable** y **Delete**.
 
 ![Visor con transcripción, búsqueda y botones de copia](screenshots/recrec-watch.png)
 

@@ -81,7 +81,8 @@ generates Worker links for old objects too.
 ## What the panel does
 
 - **All / Active / Shared / Disabled / Deleted** tabs, search, storage counter.
-- **Play** opens the watch page in a new tab (active videos only).
+- **Preview** opens the video player inside the panel, with its quality
+  metadata and an **Open watch page** button (active videos only).
 - **Upload video** opens the manual upload dialog: choose a local MP4/WebM,
   set a title and quality (Original, 1080p, 720p or 480p). Original stores the
   exact file (up to 100 MB); lower presets re-encode with MediaRecorder in the

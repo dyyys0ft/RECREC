@@ -1230,7 +1230,10 @@ td.name .quality{font-size:10.5px;color:#7d7d86;margin-top:3px;overflow:hidden;t
 .actions{display:flex;gap:6px;flex-wrap:wrap}
 .actions button,.actions a.play{border:1px solid #3a3a42;background:#232327;color:#e8e8ee;border-radius:8px;padding:6px 9px;font:500 11.5px inherit;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center}
 .actions button:hover,.actions a.play:hover{border-color:#5a5a64}
-.actions a.play{border-color:#22c55e;color:#6ee7a0}
+.actions button.play,.actions a.play{border-color:#22c55e;color:#6ee7a0}
+.editor.previewer{width:min(960px,96vw)}
+.editor video.previewVideo{max-height:60vh}
+.editor .previewMeta{color:#a8a8b0;font-size:12px;margin:10px 0 0;line-height:1.5}
 .actions button.primary{background:#22c55e;border-color:#22c55e;color:#08130c}
 .actions button.danger{color:#f87171}
 .empty{padding:48px 16px;text-align:center;color:#82828a}
@@ -1349,6 +1352,20 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
     </div>
     <p class="status" id="clipStatus"></p>
     <p class="hint">Drag the green In and white Out handles, or tap the timeline, to preview the cut. Clips are recorded in real time from the player: publish one to get a share link, or download a local file.</p>
+  </div>
+</div>
+<div class="modal" id="previewModal" hidden>
+  <div class="editor previewer">
+    <h2 id="previewTitle">Preview</h2>
+    <video id="previewVideo" class="previewVideo" controls playsinline preload="metadata"></video>
+    <p class="previewMeta" id="previewMeta"></p>
+    <div class="row">
+      <button id="previewWatch" type="button" class="primary">Open watch page</button>
+      <button id="previewCopy" type="button">Copy link</button>
+      <button id="previewClose" type="button">Close</button>
+    </div>
+    <p class="status" id="previewStatus"></p>
+    <p class="hint">This preview uses the same stream as the watch page. Close it to stop buffering.</p>
   </div>
 </div>
 <div class="modal" id="uploadModal" hidden>
@@ -1496,12 +1513,10 @@ function render() {
     rename.onclick = () => renameVideo(v);
     actions.append(rename);
     if (v.status === 'active') {
-      const play = document.createElement('a');
+      const play = document.createElement('button');
       play.className = 'play';
-      play.textContent = '▶ Play';
-      play.href = v.url;
-      play.target = '_blank';
-      play.rel = 'noopener';
+      play.textContent = '▶ Preview';
+      play.onclick = () => openPreview(v);
       actions.append(play);
       const edit = document.createElement('button');
       edit.textContent = 'Edit';
@@ -1936,6 +1951,62 @@ $('publishClip').addEventListener('click', publishClip);
 $('closeEditor').addEventListener('click', closeEditor);
 editorModal.addEventListener('click', (event) => {
   if (event.target === editorModal) closeEditor();
+});
+
+// ---------------------------------------------------------------- preview
+const previewModal = $('previewModal');
+const previewVideo = $('previewVideo');
+const previewTitle = $('previewTitle');
+const previewMeta = $('previewMeta');
+const previewStatus = $('previewStatus');
+const previewWatch = $('previewWatch');
+const previewCopy = $('previewCopy');
+let previewSource = null;
+
+function openPreview(v) {
+  previewSource = v;
+  previewTitle.textContent = 'Preview · ' + (v.title || v.name);
+  const quality = qualityText(v);
+  previewMeta.textContent = [
+    quality,
+    formatBytes(v.size),
+    formatDate(v.uploaded)
+  ].filter(Boolean).join(' · ');
+  previewStatus.textContent = '';
+  previewVideo.pause();
+  previewVideo.src = streamUrl(v.key);
+  previewVideo.load();
+  previewModal.hidden = false;
+}
+function closePreview() {
+  previewVideo.pause();
+  previewVideo.removeAttribute('src');
+  previewVideo.load();
+  previewModal.hidden = true;
+  previewSource = null;
+}
+previewVideo.addEventListener('error', () => {
+  if (!previewSource) return;
+  previewStatus.textContent = 'This browser could not play the preview. Open the watch page instead.';
+  previewStatus.style.color = '#f87171';
+});
+previewVideo.addEventListener('loadedmetadata', () => {
+  previewStatus.textContent = 'Ready · ' + formatClock(previewVideo.duration) +
+    ' · click play to preview';
+  previewStatus.style.color = '#6ee7a0';
+});
+previewWatch.addEventListener('click', () => {
+  if (previewSource) window.open(previewSource.url, '_blank', 'noopener');
+});
+previewCopy.addEventListener('click', () => {
+  if (previewSource) copy(previewSource.url);
+});
+$('previewClose').addEventListener('click', closePreview);
+previewModal.addEventListener('click', (event) => {
+  if (event.target === previewModal) closePreview();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !previewModal.hidden) closePreview();
 });
 
 // ------------------------------------------------------------- manual upload
