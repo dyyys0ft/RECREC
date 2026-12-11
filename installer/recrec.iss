@@ -1,5 +1,5 @@
 #define AppName "recrec"
-#define AppVersion "1.0.27"
+#define AppVersion "1.0.28"
 #define AppPublisher "recrec"
 #define AppExe "recrec.exe"
 

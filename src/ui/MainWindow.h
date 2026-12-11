@@ -3,6 +3,7 @@
 #include "app/HardwareInfo.h"
 #include "app/Settings.h"
 #include "app/Updater.h"
+#include "app/UploadHistory.h"
 #include "capture/SourceEnumerator.h"
 
 #include <chrono>
@@ -50,6 +51,11 @@ namespace recrec
         void CancelCountdown();
         void SetRecordButtonState(bool recording, std::wstring const& label);
         void StartCloudUpload(std::wstring const& path);
+        void EnqueueUpload(std::wstring const& path, bool manual, bool notify = false);
+        void QueueDueUploads();
+        void SyncUploadHistory();
+        void RefreshUploadHistory();
+        void ScanUploadFolder();
         void CaptureScreenshot();
         void UploadNextCloudFile();
         void RefreshCloudStatus();
@@ -135,8 +141,18 @@ namespace recrec
         std::wstring m_lastCloudLink;
         std::map<std::wstring, std::wstring> m_cloudKeys;
         std::map<std::wstring, std::wstring> m_pendingTranscripts;
+        std::map<std::wstring, bool> m_uploadNotify;
         bool m_uploading = false;
         std::deque<std::wstring> m_uploadQueue;
+        std::wstring m_currentUploadPath;
+        UploadHistory m_uploadHistory;
+        winrt::Microsoft::UI::Xaml::Controls::StackPanel m_uploadListPanel{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_uploadSummaryText{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_uploadRetryButton{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_uploadSyncButton{ nullptr };
+        winrt::Microsoft::UI::Xaml::DispatcherTimer m_uploadRetryTimer{ nullptr };
+        winrt::Microsoft::UI::Xaml::DispatcherTimer m_uploadStartupTimer{ nullptr };
+        std::atomic<bool> m_uploadSyncBusy{ false };
         std::atomic<int> m_lastUploadPercent{ -1 };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_busyIcon{ nullptr };
         winrt::Microsoft::UI::Xaml::DispatcherTimer m_busyTimer{ nullptr };

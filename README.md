@@ -34,6 +34,10 @@ New to Cloudflare or Hex? Follow the step-by-step guide with screenshots
 </p>
 
 <p align="center">
+  <img src="docs/screenshots/recrec-uploads.png" alt="RECREC local upload history and recovery tasks" width="620">
+</p>
+
+<p align="center">
   <img src="docs/screenshots/recrec-watch.png" alt="RECREC shared video watch page with quality metadata" width="900">
 </p>
 
@@ -82,6 +86,29 @@ the WinGet links folder and falls back to the original when it is missing).
 Every upload is probed with ffprobe and gets a small `.meta.json` sidecar with
 its resolution, FPS, bitrate, codecs and original size. The admin panel and the
 watch page show that quality line and mark the web-optimized copies.
+
+### Upload history and recovery
+
+The **UPLOADS** card lists every local recording with its upload status:
+uploaded, pending, uploading, failed, local (found on disk but not tracked yet)
+or file missing. The history survives restarts in
+`%LOCALAPPDATA%\Recrec\uploads.json`.
+
+If an upload fails, RECREC keeps it as a recovery task with the error, the
+attempt count and a backoff time. Due tasks are retried on startup and every two
+minutes; **Retry pending** forces them immediately, **Scan folder** finds new
+local files and **Sync with Cloud** matches existing cloud videos by sanitized
+name (and size when metadata exists) so old recordings are not uploaded twice.
+The sync uses the admin password, not the R2 keys, so it still works when the
+upload credentials are broken.
+
+When Cloudflare returns `403 SignatureDoesNotMatch`, the R2 access key and
+secret no longer belong to the same token. Create a new R2 API token in
+Cloudflare, paste its values in **Configure connection...**, then press
+**Retry pending** in UPLOADS: no pending video is lost.
+`tests/e2e-upload-history.ps1` exercises this flow against a local HTTPS mock:
+two pending videos upload, a forced failure creates a recovery task, and a retry
+after the server recovers uploads the third file.
 
 An optional password-protected **admin panel** (Cloudflare Worker or Pages)
 lists every upload with its date and size, share counters, and the disabled

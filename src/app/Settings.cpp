@@ -95,6 +95,12 @@ namespace recrec
 
     std::wstring Settings::ConfigPath()
     {
+        wchar_t overridePath[MAX_PATH * 2]{};
+        auto overrideSize = GetEnvironmentVariableW(L"RECREC_SETTINGS_PATH",
+            overridePath, static_cast<DWORD>(std::size(overridePath)));
+        if (overrideSize > 0 && overrideSize < std::size(overridePath))
+            return overridePath;
+
         auto local = KnownFolder(FOLDERID_LocalAppData);
         if (local.empty())
             local = L".";

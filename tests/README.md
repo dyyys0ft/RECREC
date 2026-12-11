@@ -58,6 +58,28 @@ Se escriben en `test-results\`:
 
 Código de salida `0` si todo pasa, `1` si algo falla.
 
+## Subidas y recuperación (tests\e2e-upload-history.ps1)
+
+Prueba el historial local, la cola de subida y las tareas de recuperación sin
+tocar los ajustes reales ni Cloudflare:
+
+1. Arranca un servidor HTTPS local que imita a R2 y confía en su certificado
+   solo durante la prueba (se borra al terminar).
+2. Siembra dos vídeos pendientes y comprueba que ambos llegan a **Subido**.
+3. Fuerza un error 500 en el servidor y comprueba que el tercer vídeo queda
+   como **Error** con intentos, mensaje y hora de reintento.
+4. Recupera el servidor, reinicia la app y comprueba que el reintento sube el
+   tercer vídeo.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tests\e2e-upload-history.ps1
+```
+
+La app usa `RECREC_SETTINGS_PATH` y `RECREC_UPLOAD_HISTORY_PATH` para trabajar
+con archivos temporales; tus `settings.json` y `uploads.json` no se modifican.
+El test necesita `ffmpeg` y OpenSSL (incluido con Git for Windows). No lo
+ejecutes mientras RECREC está grabando: el script lo detecta y se detiene.
+
 ## Rendimiento / CPU
 
 `e2e-perf.ps1` mide el **% de CPU del proceso** (tiempo de CPU / transcurrido /

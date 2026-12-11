@@ -9,6 +9,7 @@
 #include "app/CloudflareSetup.h"
 #include "app/VideoTools.h"
 #include "net/R2Uploader.h"
+#include "net/CloudAdminClient.h"
 #include "ui/CloudSettingsDialog.h"
 #include "ui/CloudflareSetupDialog.h"
 #include "app/Transcriber.h"
@@ -41,6 +42,7 @@
 #include <chrono>
 #include <cstring>
 #include <ctime>
+#include <cwchar>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -308,6 +310,93 @@ namespace recrec
             button.BorderThickness(Thickness{ 0, 0, 0, 0 });
             button.FontSize(12);
             return button;
+        }
+
+        std::wstring FormatBytesCompact(long long bytes)
+        {
+            if (bytes <= 0)
+                return L"0 B";
+            static wchar_t const* units[] = { L"B", L"KB", L"MB", L"GB", L"TB" };
+            double value = static_cast<double>(bytes);
+            int unit = 0;
+            while (value >= 1024.0 && unit < 4)
+            {
+                value /= 1024.0;
+                ++unit;
+            }
+            wchar_t buffer[64]{};
+            swprintf_s(buffer, unit == 0 ? L"%.0f %s" : L"%.2f %s",
+                value, units[unit]);
+            return buffer;
+        }
+
+        std::wstring FormatHistoryDate(long long seconds)
+        {
+            if (seconds <= 0)
+                return L"—";
+            std::time_t value = static_cast<std::time_t>(seconds);
+            std::tm local{};
+            localtime_s(&local, &value);
+            wchar_t buffer[64]{};
+            wcsftime(buffer, 64, L"%d/%m/%Y %H:%M", &local);
+            return buffer;
+        }
+
+        long long RetryDelaySeconds(int attempts)
+        {
+            long long delay = 300;
+            for (int i = 1; i < attempts && delay < 21600; ++i)
+                delay *= 2;
+            return delay > 21600 ? 21600 : delay;
+        }
+
+        std::wstring UploadStatusText(std::wstring const& status)
+        {
+            if (status == L"uploaded")
+                return Tr(L"Uploaded", L"Subido");
+            if (status == L"pending")
+                return Tr(L"Pending", L"Pendiente");
+            if (status == L"queued")
+                return Tr(L"Queued", L"En cola");
+            if (status == L"uploading")
+                return Tr(L"Uploading", L"Subiendo");
+            if (status == L"failed")
+                return Tr(L"Failed", L"Error");
+            if (status == L"missing")
+                return Tr(L"File missing", L"Archivo no encontrado");
+            if (status == L"local")
+                return Tr(L"Local", L"Local");
+            return status;
+        }
+
+        SolidColorBrush UploadStatusBackground(std::wstring const& status)
+        {
+            if (status == L"uploaded")
+                return Brush(18, 53, 31);
+            if (status == L"failed")
+                return Brush(58, 22, 24);
+            if (status == L"uploading")
+                return Brush(20, 40, 55);
+            if (status == L"pending" || status == L"queued")
+                return Brush(58, 47, 18);
+            if (status == L"missing")
+                return Brush(52, 34, 18);
+            return Brush(42, 42, 48);
+        }
+
+        SolidColorBrush UploadStatusForeground(std::wstring const& status)
+        {
+            if (status == L"uploaded")
+                return Brush(110, 231, 160);
+            if (status == L"failed")
+                return Brush(248, 113, 113);
+            if (status == L"uploading")
+                return Brush(125, 211, 252);
+            if (status == L"pending" || status == L"queued")
+                return Brush(245, 196, 81);
+            if (status == L"missing")
+                return Brush(245, 158, 11);
+            return Brush(168, 168, 176);
         }
 
         // The main window is the only visible top-level window of this
@@ -736,6 +825,11 @@ namespace recrec
 
         BuildUi();
 
+        m_uploadHistory.Load();
+        m_uploadHistory.ScanFolder(m_settings->outputDir);
+        m_uploadHistory.Save();
+        RefreshUploadHistory();
+
         m_timer = DispatcherTimer();
         m_timer.Interval(std::chrono::milliseconds(500));
         m_timer.Tick([this](auto const&, auto const&) { OnRecordingTick(); });
@@ -798,6 +892,26 @@ namespace recrec
         m_countdownTimer.Tick([this](auto const&, auto const&) { OnCountdownTick(); });
 
         ScheduleUpdateChecks();
+
+        // Give the window time to show, then retry due recovery tasks and
+        // reconcile the local ledger with the admin panel.
+        m_uploadStartupTimer = DispatcherTimer();
+        m_uploadStartupTimer.Interval(std::chrono::seconds(5));
+        m_uploadStartupTimer.Tick([this](auto const&, auto const&)
+        {
+            if (m_uploadStartupTimer)
+                m_uploadStartupTimer.Stop();
+            SyncUploadHistory();
+        });
+        m_uploadStartupTimer.Start();
+
+        m_uploadRetryTimer = DispatcherTimer();
+        m_uploadRetryTimer.Interval(std::chrono::minutes(2));
+        m_uploadRetryTimer.Tick([this](auto const&, auto const&)
+        {
+            QueueDueUploads();
+        });
+        m_uploadRetryTimer.Start();
 
         m_window.Closed([this](auto const&, auto const&)
         {
@@ -1988,8 +2102,103 @@ namespace recrec
 
         cloudSection.Content.Children().Append(cloudPanel);
 
+        // ------------------------------------------------------------- uploads
+        auto uploadSection = MakeSection(Tr(L"UPLOADS", L"SUBIDAS"), false);
+        auto uploadPanel = StackPanel();
+        uploadPanel.Spacing(8);
+
+        m_uploadSummaryText = Label(
+            Tr(L"Reading local upload history...",
+                L"Leyendo el historial local de subidas..."),
+            11.5, Brush(152, 152, 160));
+        m_uploadSummaryText.TextWrapping(TextWrapping::Wrap);
+        uploadPanel.Children().Append(m_uploadSummaryText);
+
+        auto uploadButtons = Grid();
+        uploadButtons.ColumnSpacing(6);
+        uploadButtons.RowSpacing(6);
+        uploadButtons.ColumnDefinitions().Append(
+            Col(GridLength{ 1, GridUnitType::Star }));
+        uploadButtons.ColumnDefinitions().Append(
+            Col(GridLength{ 1, GridUnitType::Star }));
+        uploadButtons.RowDefinitions().Append(
+            Row(GridLength{ 1, GridUnitType::Auto }));
+        uploadButtons.RowDefinitions().Append(
+            Row(GridLength{ 1, GridUnitType::Auto }));
+        m_uploadRetryButton = FlatButton(
+            Tr(L"Retry pending", L"Reintentar pendientes"));
+        m_uploadRetryButton.HorizontalAlignment(HorizontalAlignment::Stretch);
+        m_uploadRetryButton.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            std::vector<std::wstring> paths;
+            for (auto const& record : m_uploadHistory.Records())
+            {
+                if (record.status == L"pending" || record.status == L"failed")
+                    paths.push_back(record.path);
+            }
+            for (auto const& path : paths)
+            {
+                if (auto* record = m_uploadHistory.Find(path))
+                    record->nextRetryAt = 0;
+            }
+            m_uploadHistory.Save();
+            QueueDueUploads();
+            RefreshUploadHistory();
+        });
+        uploadButtons.Children().Append(m_uploadRetryButton);
+
+        m_uploadSyncButton = FlatButton(
+            Tr(L"Sync with Cloud", L"Sincronizar con la nube"));
+        m_uploadSyncButton.HorizontalAlignment(HorizontalAlignment::Stretch);
+        m_uploadSyncButton.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            SyncUploadHistory();
+        });
+        Grid::SetColumn(m_uploadSyncButton, 1);
+        uploadButtons.Children().Append(m_uploadSyncButton);
+
+        auto scanButton = FlatButton(
+            Tr(L"Scan folder", L"Escanear carpeta"));
+        scanButton.HorizontalAlignment(HorizontalAlignment::Stretch);
+        scanButton.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            ScanUploadFolder();
+        });
+        Grid::SetRow(scanButton, 1);
+        uploadButtons.Children().Append(scanButton);
+
+        auto openFolderButton = FlatButton(
+            Tr(L"Open folder", L"Abrir carpeta"));
+        openFolderButton.HorizontalAlignment(HorizontalAlignment::Stretch);
+        openFolderButton.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            OpenOutputFolder();
+        });
+        Grid::SetRow(openFolderButton, 1);
+        Grid::SetColumn(openFolderButton, 1);
+        uploadButtons.Children().Append(openFolderButton);
+        uploadPanel.Children().Append(uploadButtons);
+
+        m_uploadListPanel = StackPanel();
+        m_uploadListPanel.Spacing(6);
+        auto uploadScroll = ScrollViewer();
+        uploadScroll.MaxHeight(320);
+        uploadScroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        uploadScroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+        uploadScroll.Content(m_uploadListPanel);
+        uploadPanel.Children().Append(uploadScroll);
+
+        auto uploadHint = Label(Tr(
+            L"The history is stored locally in %LOCALAPPDATA%\\Recrec\\uploads.json. Failed uploads become recovery tasks and are retried with backoff.",
+            L"El historial se guarda en %LOCALAPPDATA%\\Recrec\\uploads.json. Las subidas fallidas quedan como tareas de recuperación y se reintentan con espera."),
+            11, Brush(120, 120, 128));
+        uploadHint.TextWrapping(TextWrapping::Wrap);
+        uploadPanel.Children().Append(uploadHint);
+        uploadSection.Content.Children().Append(uploadPanel);
+
         bottomSlot.Children().Append(Card(outputSection.Box));
         bottomSlot.Children().Append(Card(cloudSection.Box));
+        bottomSlot.Children().Append(Card(uploadSection.Box));
         bottomSlot.Children().Append(Card(transcribeSection.Box));
         // Assemble the visible column in reading order: what is recorded, the
         // record button, the settings, the audio, then save and transcription.
@@ -2254,6 +2463,7 @@ namespace recrec
             m_cloudStatusText.Text(winrt::hstring(Tr(
                 L"Ready: a link is created after each recording",
                 L"Listo: el enlace se crea al terminar cada grabación")));
+        RefreshUploadHistory();
     }
 
     void MainWindow::CopyLastCloudLink()
@@ -2555,8 +2765,32 @@ namespace recrec
 
     void MainWindow::StartCloudUpload(std::wstring const& path)
     {
-        if (!m_settings->cloudEnabled || path.empty())
+        EnqueueUpload(path, false, true);
+    }
+
+    void MainWindow::EnqueueUpload(std::wstring const& path, bool manual,
+        bool notify)
+    {
+        if (path.empty())
             return;
+
+        auto* record = m_uploadHistory.Find(path);
+        if (!record)
+            record = &m_uploadHistory.Upsert(path);
+        record->size = std::filesystem::exists(path)
+            ? static_cast<long long>(std::filesystem::file_size(path))
+            : record->size;
+        record->updatedAt = static_cast<long long>(std::time(nullptr));
+
+        if (!m_settings->cloudEnabled)
+        {
+            if (manual)
+                SetStatus(Tr(L"Cloud upload is disabled",
+                    L"La subida a la nube está desactivada"));
+            m_uploadHistory.Save();
+            RefreshUploadHistory();
+            return;
+        }
 
         CloudConfig config{
             m_settings->cloudEndpoint,
@@ -2567,14 +2801,330 @@ namespace recrec
             m_settings->cloudPrefix };
         if (!CloudConfigComplete(config))
         {
-            SetStatus(Tr(L"Cloud upload is not configured",
-                L"La subida a la nube no está configurada"));
+            record->status = L"failed";
+            record->error = Tr(L"Cloud upload is not configured",
+                L"La subida a la nube no está configurada");
+            record->nextRetryAt = static_cast<long long>(std::time(nullptr)) +
+                300;
+            m_uploadHistory.Save();
+            RefreshUploadHistory();
+            SetStatus(record->error);
             return;
         }
 
+        // Do not queue the same file twice, nor while it is already uploading.
+        if (path == m_currentUploadPath)
+            return;
+        if (std::find(m_uploadQueue.begin(), m_uploadQueue.end(), path) !=
+            m_uploadQueue.end())
+            return;
+
+        record->status = L"queued";
+        record->error.clear();
+        record->nextRetryAt = 0;
+        m_uploadHistory.Save();
         m_uploadQueue.push_back(path);
+        m_uploadNotify[path] = notify;
+        RefreshUploadHistory();
+
         if (!m_uploading)
             UploadNextCloudFile();
+    }
+
+    void MainWindow::QueueDueUploads()
+    {
+        if (!m_settings->cloudEnabled || m_uploading || m_uploadSyncBusy)
+            return;
+
+        CloudConfig config{
+            m_settings->cloudEndpoint,
+            m_settings->cloudBucket,
+            m_settings->cloudAccessKey,
+            m_settings->cloudSecretKey,
+            m_settings->cloudPublicBase,
+            m_settings->cloudPrefix };
+        if (!CloudConfigComplete(config))
+            return;
+
+        auto now = static_cast<long long>(std::time(nullptr));
+        for (auto const& path : m_uploadHistory.DuePaths(now))
+            EnqueueUpload(path, false, false);
+    }
+
+    void MainWindow::SyncUploadHistory()
+    {
+        if (m_uploadSyncBusy.exchange(true))
+            return;
+        if (m_settings->cloudPublicBase.empty() ||
+            m_settings->cloudAdminPassword.empty())
+        {
+            m_uploadSyncBusy = false;
+            QueueDueUploads();
+            return;
+        }
+
+        if (m_uploadSyncButton)
+            m_uploadSyncButton.IsEnabled(false);
+        if (m_uploadSummaryText)
+            m_uploadSummaryText.Text(winrt::hstring(Tr(
+                L"Syncing the local history with the admin panel...",
+                L"Sincronizando el historial local con el panel...")));
+
+        auto base = m_settings->cloudPublicBase;
+        auto password = m_settings->cloudAdminPassword;
+        std::thread([this, base, password]
+        {
+            std::vector<CloudVideoInfo> videos;
+            std::wstring error;
+            auto ok = FetchCloudVideos(base, password, videos, error);
+            m_window.DispatcherQueue().TryEnqueue(
+                [this, ok, videos = std::move(videos), error]
+            {
+                m_uploadSyncBusy = false;
+                if (m_uploadSyncButton)
+                    m_uploadSyncButton.IsEnabled(true);
+                if (m_shuttingDown)
+                    return;
+
+                if (!ok)
+                {
+                    Log(L"Upload sync: " + error);
+                    SetStatus(Tr(L"Could not sync with the admin panel: ",
+                        L"No se pudo sincronizar con el panel: ") + error);
+                    RefreshUploadHistory();
+                    QueueDueUploads();
+                    return;
+                }
+
+                auto changed = m_uploadHistory.ApplyCloudVideos(videos);
+                m_uploadHistory.Save();
+                RefreshUploadHistory();
+                SetStatus(changed > 0
+                    ? Tr(L"History synced", L"Historial sincronizado") +
+                        L" (" + std::to_wstring(changed) + L")"
+                    : Tr(L"History already up to date",
+                        L"El historial ya está al día"));
+                Log(L"Upload sync: " + std::to_wstring(changed) +
+                    L" local rows matched");
+                QueueDueUploads();
+            });
+        }).detach();
+    }
+
+    void MainWindow::ScanUploadFolder()
+    {
+        m_uploadHistory.ScanFolder(m_settings->outputDir);
+        m_uploadHistory.Save();
+        RefreshUploadHistory();
+        SetStatus(Tr(L"Upload folder scanned", L"Carpeta de subidas escaneada"));
+    }
+
+    void MainWindow::RefreshUploadHistory()
+    {
+        if (!m_uploadListPanel || !m_uploadSummaryText)
+            return;
+
+        int uploaded = m_uploadHistory.Count(L"uploaded");
+        int failed = m_uploadHistory.Count(L"failed");
+        int pending = m_uploadHistory.Count(L"pending") +
+            m_uploadHistory.Count(L"queued") +
+            m_uploadHistory.Count(L"uploading");
+        int local = m_uploadHistory.Count(L"local");
+        int missing = m_uploadHistory.Count(L"missing");
+        int total = static_cast<int>(m_uploadHistory.Records().size());
+
+        long long pendingBytes = m_uploadHistory.BytesForStatus(L"pending") +
+            m_uploadHistory.BytesForStatus(L"queued") +
+            m_uploadHistory.BytesForStatus(L"uploading") +
+            m_uploadHistory.BytesForStatus(L"failed") +
+            m_uploadHistory.BytesForStatus(L"local") +
+            m_uploadHistory.BytesForStatus(L"missing");
+
+        std::wstring summary;
+        auto appendPart = [&summary](std::wstring const& text)
+        {
+            if (!summary.empty())
+                summary += L" · ";
+            summary += text;
+        };
+        if (uploaded)
+            appendPart(std::to_wstring(uploaded) +
+                Tr(L" uploaded", L" subidos"));
+        if (pending)
+            appendPart(std::to_wstring(pending) +
+                Tr(L" pending", L" pendientes"));
+        if (failed)
+            appendPart(std::to_wstring(failed) +
+                Tr(L" failed", L" con error"));
+        if (local)
+            appendPart(std::to_wstring(local) +
+                Tr(L" local", L" locales"));
+        if (missing)
+            appendPart(std::to_wstring(missing) +
+                Tr(L" missing", L" no encontrados"));
+        if (total == 0)
+            summary = Tr(L"No local videos yet.", L"Aún no hay vídeos locales.");
+        else if (pendingBytes > 0)
+            appendPart(FormatBytesCompact(pendingBytes) +
+                Tr(L" not uploaded", L" sin subir"));
+        m_uploadSummaryText.Text(winrt::hstring(summary));
+        if (m_uploadRetryButton)
+            m_uploadRetryButton.IsEnabled(failed + pending > 0);
+        if (m_uploadSyncButton)
+            m_uploadSyncButton.IsEnabled(m_uploadSyncBusy
+                ? false
+                : (!m_settings->cloudPublicBase.empty() &&
+                    !m_settings->cloudAdminPassword.empty()));
+
+        m_uploadListPanel.Children().Clear();
+
+        auto records = m_uploadHistory.Records();
+        auto priority = [](std::wstring const& status)
+        {
+            if (status == L"uploading")
+                return 0;
+            if (status == L"failed")
+                return 1;
+            if (status == L"pending" || status == L"queued")
+                return 2;
+            if (status == L"local")
+                return 3;
+            if (status == L"missing")
+                return 4;
+            return 5;
+        };
+        std::sort(records.begin(), records.end(),
+            [&priority](UploadRecord const& left, UploadRecord const& right)
+        {
+            auto lp = priority(left.status);
+            auto rp = priority(right.status);
+            if (lp != rp)
+                return lp < rp;
+            return left.updatedAt > right.updatedAt;
+        });
+
+        if (records.empty())
+        {
+            auto empty = Label(Tr(
+                L"Record a video and it will appear here with its upload status.",
+                L"Graba un vídeo y aparecerá aquí con su estado de subida."),
+                11.5, Brush(120, 120, 128));
+            empty.TextWrapping(TextWrapping::Wrap);
+            m_uploadListPanel.Children().Append(empty);
+            return;
+        }
+
+        for (auto const& record : records)
+        {
+            auto row = Border();
+            row.Background(Brush(22, 22, 26));
+            row.CornerRadius(CornerRadius{ 10, 10, 10, 10 });
+            row.Padding(Thickness{ 10, 8, 10, 8 });
+            ToolTipService::SetToolTip(row,
+                box_value(winrt::hstring(record.path)));
+
+            auto content = StackPanel();
+            content.Spacing(5);
+
+            auto header = Grid();
+            header.ColumnDefinitions().Append(
+                Col(GridLength{ 1, GridUnitType::Star }));
+            header.ColumnDefinitions().Append(
+                Col(GridLength{ 1, GridUnitType::Auto }));
+
+            auto name = Label(
+                std::filesystem::path(record.path).filename().wstring(),
+                12, Brush(245, 245, 247));
+            name.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+            name.TextTrimming(TextTrimming::CharacterEllipsis);
+            header.Children().Append(name);
+
+            auto badge = Border();
+            badge.Background(UploadStatusBackground(record.status));
+            badge.CornerRadius(CornerRadius{ 999, 999, 999, 999 });
+            badge.Padding(Thickness{ 7, 2, 7, 2 });
+            badge.VerticalAlignment(VerticalAlignment::Center);
+            badge.Child(Label(UploadStatusText(record.status), 9.5,
+                UploadStatusForeground(record.status)));
+            Grid::SetColumn(badge, 1);
+            header.Children().Append(badge);
+            content.Children().Append(header);
+
+            auto meta = Label(
+                FormatBytesCompact(record.size) + L" · " +
+                FormatHistoryDate(record.updatedAt) +
+                (record.attempts > 0
+                    ? L" · " + Tr(L"attempts", L"intentos") + L" " +
+                        std::to_wstring(record.attempts)
+                    : L""),
+                10.5, Brush(120, 120, 128));
+            content.Children().Append(meta);
+
+            if (!record.error.empty())
+            {
+                auto error = Label(
+                    Tr(L"Last error: ", L"Último error: ") + record.error,
+                    10.5, Brush(248, 113, 113));
+                error.TextWrapping(TextWrapping::Wrap);
+                content.Children().Append(error);
+            }
+
+            auto actions = StackPanel();
+            actions.Orientation(Orientation::Horizontal);
+            actions.Spacing(6);
+            if (record.status == L"uploaded")
+            {
+                if (!record.url.empty())
+                {
+                    auto copyButton = FlatButton(
+                        Tr(L"Copy link", L"Copiar enlace"));
+                    copyButton.Height(30);
+                    auto url = record.url;
+                    copyButton.Click([this, url](auto const&, auto const&)
+                    {
+                        CopyTextToClipboard(url);
+                        SetStatus(Tr(L"Link copied", L"Enlace copiado"));
+                    });
+                    actions.Children().Append(copyButton);
+
+                    auto openButton = FlatButton(
+                        Tr(L"Open", L"Abrir"));
+                    openButton.Height(30);
+                    openButton.Click([url](auto const&, auto const&)
+                    {
+                        ShellExecuteW(nullptr, L"open", url.c_str(),
+                            nullptr, nullptr, SW_SHOWNORMAL);
+                    });
+                    actions.Children().Append(openButton);
+                }
+            }
+            else if (record.status != L"missing")
+            {
+                auto uploadButton = FlatButton(record.status == L"failed"
+                    ? Tr(L"Retry", L"Reintentar")
+                    : Tr(L"Upload", L"Subir"));
+                uploadButton.Height(30);
+                auto path = record.path;
+                uploadButton.Click([this, path](auto const&, auto const&)
+                {
+                    EnqueueUpload(path, true, true);
+                });
+                actions.Children().Append(uploadButton);
+            }
+            else
+            {
+                auto missingLabel = Label(
+                    Tr(L"The local file no longer exists.",
+                        L"El archivo local ya no existe."),
+                    10.5, Brush(245, 158, 11));
+                actions.Children().Append(missingLabel);
+            }
+
+            if (actions.Children().Size() > 0)
+                content.Children().Append(actions);
+            row.Child(content);
+            m_uploadListPanel.Children().Append(row);
+        }
     }
 
     void MainWindow::UploadTranscriptFor(std::wstring const& videoPath)
@@ -2704,9 +3254,41 @@ namespace recrec
         m_uploading = true;
         auto path = m_uploadQueue.front();
         m_uploadQueue.pop_front();
+        m_currentUploadPath = path;
         if (m_uploadBanner &&
             m_uploadBanner.Visibility() != Visibility::Visible)
             ScheduleUploadBanner();
+
+        auto* history = m_uploadHistory.Find(path);
+        if (history)
+        {
+            history->status = L"uploading";
+            history->attempts += 1;
+            history->updatedAt = static_cast<long long>(std::time(nullptr));
+            history->error.clear();
+            m_uploadHistory.Save();
+            RefreshUploadHistory();
+        }
+
+        std::error_code fileError;
+        if (!std::filesystem::is_regular_file(path, fileError))
+        {
+            if (history)
+            {
+                history->status = L"failed";
+                history->error = Tr(L"The local file no longer exists",
+                    L"El archivo local ya no existe");
+                history->updatedAt = static_cast<long long>(std::time(nullptr));
+                history->nextRetryAt = history->updatedAt +
+                    RetryDelaySeconds(history->attempts);
+                m_uploadHistory.Save();
+            }
+            m_currentUploadPath.clear();
+            m_uploading = false;
+            RefreshUploadHistory();
+            UploadNextCloudFile();
+            return;
+        }
 
         CloudConfig config{
             m_settings->cloudEndpoint,
@@ -2819,6 +3401,43 @@ namespace recrec
             m_window.DispatcherQueue().TryEnqueue([this, result, path]
             {
                 m_uploading = false;
+                m_currentUploadPath.clear();
+
+                auto notify = false;
+                auto notifyEntry = m_uploadNotify.find(path);
+                if (notifyEntry != m_uploadNotify.end())
+                {
+                    notify = notifyEntry->second;
+                    m_uploadNotify.erase(notifyEntry);
+                }
+
+                auto* history = m_uploadHistory.Find(path);
+                auto now = static_cast<long long>(std::time(nullptr));
+                if (history)
+                {
+                    history->status = result.ok ? L"uploaded" : L"failed";
+                    history->updatedAt = now;
+                    if (result.ok)
+                        history->error.clear();
+                    else
+                        history->error = result.error;
+                    if (result.ok)
+                    {
+                        history->key = result.key;
+                        history->url = result.url;
+                        history->uploadedAt = now;
+                        history->nextRetryAt = 0;
+                    }
+                    else
+                    {
+                        history->nextRetryAt = now +
+                            RetryDelaySeconds(history->attempts);
+                    }
+                    m_uploadHistory.Save();
+                }
+                if (!m_shuttingDown)
+                    RefreshUploadHistory();
+
                 if (m_shuttingDown)
                     return;
 
@@ -2837,12 +3456,16 @@ namespace recrec
                     if (m_cloudStatusText)
                         m_cloudStatusText.Text(winrt::hstring(result.url));
                     Log(L"Cloud: link " + result.url);
-                    ShellExecuteW(nullptr, L"open", result.url.c_str(),
-                        nullptr, nullptr, SW_SHOWNORMAL);
+                    if (notify)
+                    {
+                        ShellExecuteW(nullptr, L"open", result.url.c_str(),
+                            nullptr, nullptr, SW_SHOWNORMAL);
+                    }
                 }
                 else
                 {
-                    m_pendingTranscripts.erase(path);
+                    // Keep the transcript queued: when the video is retried,
+                    // UploadTranscriptFor will upload it too.
                     SetStatus(Tr(L"Upload failed: ", L"Error al subir: ") +
                         result.error);
                     if (m_cloudStatusText)

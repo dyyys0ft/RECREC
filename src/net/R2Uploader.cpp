@@ -251,6 +251,25 @@ namespace recrec
                 scope + ", SignedHeaders=" + signedHeaders + ", Signature=" + signature;
         }
 
+        std::wstring CloudErrorText(int status, std::string const& body)
+        {
+            if (status == 403 &&
+                body.find("SignatureDoesNotMatch") != std::string::npos)
+            {
+                return L"Cloudflare rechazó las credenciales R2 "
+                    L"(SignatureDoesNotMatch). Crea un token R2 nuevo en "
+                    L"Configurar conexión y pulsa Reintentar pendientes.";
+            }
+            if (status == 403 &&
+                body.find("AccessDenied") != std::string::npos)
+            {
+                return L"Cloudflare denegó el acceso al bucket R2 (AccessDenied). "
+                    L"Revisa los permisos del token R2.";
+            }
+            return L"R2 respondió " + std::to_wstring(status) + L": " +
+                Wide(body.substr(0, 300));
+        }
+
         bool ParseEndpoint(std::wstring const& text, Endpoint& endpoint,
             std::wstring& error)
         {
@@ -585,8 +604,8 @@ namespace recrec
             }
             if (response.status < 200 || response.status >= 300)
             {
-                result.error = L"R2 respondió " + std::to_wstring(response.status) +
-                    L": " + Wide(response.body.substr(0, 300));
+                result.error = CloudErrorText(
+                    static_cast<int>(response.status), response.body);
                 return result;
             }
             result.key = key;
@@ -751,8 +770,8 @@ namespace recrec
 
         if (response.status < 200 || response.status >= 300)
         {
-            error = L"R2 respondió " + std::to_wstring(response.status) +
-                L": " + Wide(response.body.substr(0, 300));
+            error = CloudErrorText(static_cast<int>(response.status),
+                response.body);
             return false;
         }
 

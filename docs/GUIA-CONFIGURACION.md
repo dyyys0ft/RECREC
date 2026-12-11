@@ -242,6 +242,27 @@ Elige **una** de las dos opciones.
 
 ![Diálogo de configuración de Cloudflare R2](screenshots/recrec-cloud-dialog.png)
 
+### 3.5.1 Historial de subidas y recuperación
+
+La tarjeta **SUBIDAS** muestra todos los vídeos locales con su estado:
+**Subido**, **Pendiente**, **Subiendo**, **Error**, **Local** (en disco pero aún
+sin historial) o **Archivo no encontrado**. El historial se guarda en
+`%LOCALAPPDATA%\Recrec\uploads.json` y sobrevive a reinicios y actualizaciones.
+
+Si Cloudflare falla, el vídeo no se pierde: queda como **tarea de recuperación**
+con el error, el número de intentos y una espera antes del siguiente intento.
+RECREC reintenta al arrancar y cada dos minutos. Los botones de la tarjeta son:
+
+- **Reintentar pendientes**: fuerza ahora las subidas pendientes o con error.
+- **Sincronizar con la nube**: marca como subidos los vídeos que ya están en el
+  panel (compara el nombre saneado y, si hay metadatos, el tamaño). Usa la
+  contraseña del panel, no las claves R2, así que funciona aunque las claves de
+  subida estén mal.
+- **Escanear carpeta**: busca vídeos nuevos en la carpeta de grabaciones.
+- **Abrir carpeta**: abre la carpeta local de grabaciones.
+
+![Historial local de subidas con tareas de recuperación](screenshots/recrec-uploads.png)
+
 ### 3.6 Crear la contraseña del panel
 
 1. Pulsa **Open admin panel**.
@@ -304,6 +325,7 @@ detecta el idioma. Es una descarga única; después funciona sin conexión.
 | Síntoma | Causa probable | Solución |
 |---|---|---|
 | R2 responde 401/403 al subir | Credenciales S3 incorrectas o el token no incluye el bucket | Revisa Access Key, Secret y el scope del token R2 |
+| La subida da 403 `SignatureDoesNotMatch` | El Access Key y el Secret ya no pertenecen al mismo token R2 | Crea un token R2 nuevo en Cloudflare, pégalo en **Configure connection...** y pulsa **SUBIDAS → Reintentar pendientes** |
 | El visor da 404 | Public URL incorrecta o el panel no está desplegado | Copia la URL del proyecto Pages/Worker, sin `/` final |
 | El panel da 500 `reading 'get'` | Falta el binding R2 `BUCKET` | Añádelo en Pages/Worker y vuelve a desplegar |
 | El login del panel da 401 | La contraseña cambió | Abre **Open admin panel** y usa la contraseña actual o **New password** |
