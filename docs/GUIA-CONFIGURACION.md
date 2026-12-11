@@ -122,6 +122,25 @@ tamaño del original.
 
 ![Editor In/Out con vista previa](screenshots/recrec-editor.png)
 
+### Subir un vídeo manualmente desde el panel
+
+El botón **Upload video** del panel sirve para subir cualquier archivo local sin
+grabarlo con RECREC:
+
+1. Pulsa **Upload video**.
+2. Elige un MP4 o WebM. Verás su tamaño, resolución y duración.
+3. Escribe un título y elige la calidad:
+   - **Original**: sube el archivo tal cual, sin recomprimir (máximo 100 MB).
+   - **1080p**, **720p** o **480p**: lo recomprime en el navegador mientras se
+     reproduce, por lo que un vídeo de 10 minutos tarda unos 10 minutos.
+4. Pulsa **Upload**. Al terminar, el vídeo aparece en el panel con su enlace y
+   una etiqueta **Manual**; el visor indica que no tiene transcripción.
+
+La subida manual usa el binding R2 del Worker, no las claves S3 de la app, así
+que funciona aunque las subidas automáticas necesiten credenciales nuevas.
+
+![Diálogo para subir un vídeo con calidad Original, 1080p, 720p o 480p](screenshots/recrec-admin-upload.png)
+
 ### Paso 5: probar una grabación
 
 1. Graba algo con RECREC.
@@ -326,6 +345,8 @@ detecta el idioma. Es una descarga única; después funciona sin conexión.
 |---|---|---|
 | R2 responde 401/403 al subir | Credenciales S3 incorrectas o el token no incluye el bucket | Revisa Access Key, Secret y el scope del token R2 |
 | La subida da 403 `SignatureDoesNotMatch` | El Access Key y el Secret ya no pertenecen al mismo token R2 | Crea un token R2 nuevo en Cloudflare, pégalo en **Configure connection...** y pulsa **SUBIDAS → Reintentar pendientes** |
+| La subida manual supera los 100 MB | Límite de petición del panel | Usa **720p** o **480p**, o divide el vídeo |
+| La subida manual no puede leer el archivo | Códec que el navegador no puede decodificar | Usa Original si es MP4/WebM, o convierte el archivo a MP4 H.264 |
 | El visor da 404 | Public URL incorrecta o el panel no está desplegado | Copia la URL del proyecto Pages/Worker, sin `/` final |
 | El panel da 500 `reading 'get'` | Falta el binding R2 `BUCKET` | Añádelo en Pages/Worker y vuelve a desplegar |
 | El login del panel da 401 | La contraseña cambió | Abre **Open admin panel** y usa la contraseña actual o **New password** |

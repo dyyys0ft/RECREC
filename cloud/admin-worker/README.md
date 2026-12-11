@@ -21,6 +21,12 @@ links through the Worker, so **Disable** and **Delete** really block the link
   the clip in R2 and creates a new video with its own share link. Accepts
   `video/mp4` or `video/webm`. Optional `width`, `height`, `durationMs`,
   `fps`, `vcodec` and `acodec` query parameters record the clip quality.
+- `POST /api/uploads` - authenticated manual upload from the panel's **Upload
+  video** dialog. Accepts `video/mp4`/`video/webm` up to 100 MB, plus optional
+  `title`, `quality` (original/1080p/720p/480p), `width`, `height`,
+  `durationMs`, `fps`, `vcodec` and `acodec`. The panel records
+  `manual: true`; manual videos skip transcript polling and show a "subido
+  manualmente" note on the watch page.
 - State is stored in `_admin/state.json` inside the same bucket (small JSON
   with status and share counters; no secrets).
 - Auth is stored in `_admin/auth.json`: a salted SHA-256 hash of the admin
@@ -76,6 +82,10 @@ generates Worker links for old objects too.
 
 - **All / Active / Shared / Disabled / Deleted** tabs, search, storage counter.
 - **Play** opens the watch page in a new tab (active videos only).
+- **Upload video** opens the manual upload dialog: choose a local MP4/WebM,
+  set a title and quality (Original, 1080p, 720p or 480p). Original stores the
+  exact file (up to 100 MB); lower presets re-encode with MediaRecorder in the
+  browser. The upload uses the R2 binding, not the app's S3 keys.
 - **Edit** opens a trim editor with draggable In/Out handles: moving them seeks
   the video for a live preview, while the numeric fields show the exact times.
   Download a clip or publish it as a new video with a new share link. Clips are

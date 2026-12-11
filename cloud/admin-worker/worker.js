@@ -243,6 +243,8 @@ function publicList(origin, state, quotaBytes) {
       views: value.views || 0,
       deletedAt: value.deletedAt || null,
       clip: !!value.clip,
+      manual: !!value.manual,
+      quality: value.quality || "",
       width: value.width || 0,
       height: value.height || 0,
       fps: value.fps || 0,
@@ -377,6 +379,70 @@ async function handleApi(request, env) {
     await saveState(env, state);
     return json({ ok: true, key, url: videoUrl(url.origin, key),
       size: object.size });
+  }
+  if (url.pathname === "/api/uploads" && request.method === "POST") {
+    const origin = request.headers.get("Origin");
+    if (origin && origin !== url.origin) return json({ error: "bad origin" }, 403);
+    const contentType = String(request.headers.get("content-type") || "")
+      .split(";")[0].trim().toLowerCase();
+    const ext = contentType === "video/mp4" ? ".mp4"
+      : contentType === "video/webm" ? ".webm" : "";
+    if (!ext) return json({ error: "unsupported video type" }, 400);
+    const length = Number(request.headers.get("content-length") || 0);
+    if (length > 100 * 1024 * 1024)
+      return json({ error: "video too large (max 100 MB)" }, 413);
+    const requested = String(url.searchParams.get("title") || "").trim();
+    const title = (requested || "Manual video").slice(0, 120);
+    const quality = String(url.searchParams.get("quality") || "original")
+      .toLowerCase().slice(0, 16);
+    const safe = title.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-zA-Z0-9._ -]/g, "").trim().replace(/\s+/g, "-")
+      .slice(0, 48) || "video";
+    const now = new Date();
+    const datePath = now.toISOString().slice(0, 10).replace(/-/g, "/");
+    const key = VIDEO_PREFIX + datePath + "/" + safe + "-upload-" +
+      crypto.randomUUID().slice(0, 6) + ext;
+    const object = await env.BUCKET.put(key, request.body, {
+      httpMetadata: { contentType, cacheControl: "no-store" },
+    });
+    const state = await loadState(env);
+    const numberParam = (name) => {
+      const value = Number(url.searchParams.get(name));
+      return Number.isFinite(value) && value > 0 ? value : 0;
+    };
+    const width = Math.round(numberParam("width"));
+    const height = Math.round(numberParam("height"));
+    const durationMs = Math.round(numberParam("durationMs"));
+    const record = {
+      uploaded: now.toISOString(),
+      size: object.size,
+      status: "active",
+      sharedCount: 0,
+      lastShared: null,
+      views: 0,
+      title,
+      clip: false,
+      manual: true,
+      quality,
+    };
+    if (width && height) {
+      record.width = width;
+      record.height = height;
+    }
+    if (durationMs) {
+      record.durationMs = durationMs;
+      record.bitrate = object.size * 8 / (durationMs / 1000);
+    }
+    const fps = numberParam("fps");
+    if (fps) record.fps = fps;
+    const videoCodec = String(url.searchParams.get("vcodec") || "").slice(0, 24);
+    const audioCodec = String(url.searchParams.get("acodec") || "").slice(0, 24);
+    if (videoCodec) record.videoCodec = videoCodec;
+    if (audioCodec) record.audioCodec = audioCodec;
+    state.videos[key] = record;
+    await saveState(env, state);
+    return json({ ok: true, key, url: videoUrl(url.origin, key),
+      size: object.size, quality });
   }
   if (url.pathname === "/api/videos/action" && request.method === "POST") {
     const origin = request.headers.get("Origin");
@@ -711,6 +777,7 @@ footer{text-align:center;color:#5f5f68;font-size:11px;margin-top:24px}
       </div>
       <div class="transcript-box" id="transcript" data-transcript-key="${safeKey}"
         data-clip="${record.clip ? "1" : "0"}"
+        data-manual="${record.manual ? "1" : "0"}"
         data-transcript-url="/transcript/${encodedKey}">
         <div class="transcript-empty"><strong>Transcripción pendiente</strong>
           Aparecerá aquí cuando RECREC termine de transcribir el vídeo.</div>
@@ -888,6 +955,12 @@ async function loadTranscript() {
     const res = await fetch(transcriptBox.dataset.transcriptUrl, { cache: 'no-store' });
     if (res.status === 404) {
       setTranscriptCopyEnabled(false);
+      if (transcriptBox.dataset.manual === '1') {
+        setTranscriptPill('Subido manualmente', false);
+        transcriptBox.innerHTML = '<div class="transcript-empty"><strong>Vídeo subido manualmente</strong>' +
+          'Este vídeo se subió desde el panel de administración y no tiene transcripción.</div>';
+        return;
+      }
       if (transcriptBox.dataset.clip === '1') {
         setTranscriptPill('Sin transcripción', false);
         transcriptBox.innerHTML = '<div class="transcript-empty"><strong>Clip sin transcripción</strong>' +
@@ -1132,6 +1205,9 @@ main{max-width:1180px;margin:0 auto;padding:24px}
 .stat b{display:block;font-size:22px;line-height:1.2}
 .stat small{color:#82828a;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase}
 .toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.toolbar .uploadButton{border:0;background:#22c55e;color:#08130c;border-radius:9px;
+  padding:9px 14px;font:600 12.5px inherit;cursor:pointer;white-space:nowrap}
+.toolbar .uploadButton:hover{background:#3ddc74}
 .tabs{display:flex;gap:4px;flex-wrap:wrap}
 .tabs button{border:1px solid transparent;background:#1b1b1e;color:#a8a8b0;border-radius:999px;padding:7px 13px;font:500 12.5px inherit;cursor:pointer}
 .tabs button.active{background:#22c55e;color:#08130c}
@@ -1170,6 +1246,16 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
 .editor .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
 .editor label{color:#a8a8b0;font-size:12px}
 .editor input[type=number]{width:96px;padding:7px 8px;border-radius:8px;border:1px solid #3a3a42;background:#1b1b1e;color:#f5f5f7;font:inherit}
+.editor input[type=text],.editor select{padding:8px 9px;border-radius:8px;border:1px solid #3a3a42;background:#1b1b1e;color:#f5f5f7;font:inherit}
+.editor input[type=file]{width:100%;padding:12px;border:1px dashed #3a3a42;border-radius:10px;background:#1b1b1e;color:#a8a8b0;font:12px inherit}
+.editor .field{display:flex;flex-direction:column;gap:4px;flex:1;min-width:200px}
+.editor.uploader{width:min(720px,96vw)}
+.editor .uploadInfo{color:#a8a8b0;font-size:11.5px;margin-top:6px;line-height:1.5}
+.editor .uploadInfo.warn{color:#f5c451}
+.editor .uploadProgress{height:7px;border-radius:999px;background:#26262b;overflow:hidden;margin-top:10px}
+.editor .uploadProgress[hidden]{display:none}
+.editor .uploadProgress i{display:block;height:100%;width:0;background:linear-gradient(90deg,#22c55e,#48de72);transition:width .15s}
+.editor video.uploadPreview{max-height:32vh;margin-top:8px}
 .editor button{border:1px solid #3a3a42;background:#232327;color:#e8e8ee;border-radius:8px;padding:7px 10px;font:500 12px inherit;cursor:pointer}
 .editor button:hover{border-color:#5a5a64}
 .editor button.primary{background:#22c55e;border-color:#22c55e;color:#08130c}
@@ -1224,6 +1310,7 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
       <button data-filter="deleted">Deleted</button>
     </div>
     <input class="search" id="search" placeholder="Search by name or key">
+    <button id="openUpload" class="uploadButton" type="button">Upload video</button>
   </div>
   <div class="tableWrap">
     <table><thead><tr>
@@ -1262,6 +1349,32 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
     </div>
     <p class="status" id="clipStatus"></p>
     <p class="hint">Drag the green In and white Out handles, or tap the timeline, to preview the cut. Clips are recorded in real time from the player: publish one to get a share link, or download a local file.</p>
+  </div>
+</div>
+<div class="modal" id="uploadModal" hidden>
+  <div class="editor uploader">
+    <h2>Upload video</h2>
+    <input id="uploadFile" type="file" accept="video/mp4,video/webm,video/quicktime,video/x-matroska,video/*">
+    <div class="uploadInfo" id="uploadFileInfo">Choose an MP4 or WebM file to upload.</div>
+    <video id="uploadPreview" class="uploadPreview" controls playsinline preload="metadata" hidden></video>
+    <div class="row">
+      <label class="field">Title <input id="uploadTitle" type="text" maxlength="120" placeholder="Video title"></label>
+      <label class="field">Quality
+        <select id="uploadQuality">
+          <option value="original">Original (no re-encode)</option>
+          <option value="1080p">1080p · up to 6 Mbps</option>
+          <option value="720p">720p · up to 3 Mbps</option>
+          <option value="480p">480p · up to 1.5 Mbps</option>
+        </select>
+      </label>
+    </div>
+    <div class="uploadProgress" id="uploadProgress" hidden><i id="uploadProgressFill"></i></div>
+    <div class="row">
+      <button id="startUpload" type="button" class="primary" disabled>Upload</button>
+      <button id="cancelUpload" type="button">Cancel</button>
+    </div>
+    <p class="status" id="uploadStatus"></p>
+    <p class="hint">Original uploads the file unchanged (MP4/WebM, max 100 MB). The other qualities re-encode in the browser while the video plays, so a 10-minute video takes about 10 minutes.</p>
   </div>
 </div>
 <div class="toast" id="toast"></div>
@@ -1363,8 +1476,11 @@ function render() {
     if (quality || v.webOptimized) {
       const qualityRow = document.createElement('div');
       qualityRow.className = 'quality';
-      qualityRow.textContent = quality +
+      let qualityLine = quality +
         (v.webOptimized ? (quality ? ' · ' : '') + 'Web' : '');
+      if (v.manual)
+        qualityLine += (qualityLine ? ' · ' : '') + 'Manual';
+      qualityRow.textContent = qualityLine;
       nameTd.append(qualityRow);
     }
     const dateTd = document.createElement('td'); dateTd.textContent = formatDate(v.uploaded);
@@ -1821,6 +1937,516 @@ $('closeEditor').addEventListener('click', closeEditor);
 editorModal.addEventListener('click', (event) => {
   if (event.target === editorModal) closeEditor();
 });
+
+// ------------------------------------------------------------- manual upload
+const uploadModal = $('uploadModal');
+const uploadFileInput = $('uploadFile');
+const uploadPreview = $('uploadPreview');
+const uploadFileInfo = $('uploadFileInfo');
+const uploadTitle = $('uploadTitle');
+const uploadQuality = $('uploadQuality');
+const uploadProgress = $('uploadProgress');
+const uploadProgressFill = $('uploadProgressFill');
+const uploadStatus = $('uploadStatus');
+const startUploadButton = $('startUpload');
+const cancelUploadButton = $('cancelUpload');
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+const uploadProfiles = {
+  '1080p': { maxWidth: 1920, maxHeight: 1080, bitrate: 6000000, fps: 30 },
+  '720p': { maxWidth: 1280, maxHeight: 720, bitrate: 3000000, fps: 30 },
+  '480p': { maxWidth: 854, maxHeight: 480, bitrate: 1500000, fps: 30 }
+};
+let uploadMeta = null;
+let uploadObjectUrl = '';
+let uploadBusy = false;
+let uploadAbort = false;
+let uploadXhr = null;
+let uploadCancel = null;
+
+function isMp4OrWebm(file) {
+  return /\.(mp4|webm)$/i.test(file.name) ||
+    file.type === 'video/mp4' || file.type === 'video/webm';
+}
+
+function uploadTargetDimensions(meta, profile) {
+  if (!meta.width || !meta.height) return { width: 0, height: 0 };
+  const scale = Math.min(1, profile.maxWidth / meta.width,
+    profile.maxHeight / meta.height);
+  const even = (value) => Math.max(2, Math.round(value / 2) * 2);
+  return { width: even(meta.width * scale), height: even(meta.height * scale) };
+}
+
+function setUploadProgress(percent, visible) {
+  if (!uploadProgress || !uploadProgressFill) return;
+  uploadProgress.hidden = !visible;
+  uploadProgressFill.style.width =
+    Math.max(0, Math.min(100, Number(percent) || 0)) + '%';
+}
+
+function setUploadStatus(text, isError) {
+  uploadStatus.textContent = text || '';
+  uploadStatus.style.color = isError ? '#f87171' : '#6ee7a0';
+}
+
+function uploadCanStart() {
+  if (uploadBusy || !uploadMeta) return false;
+  const quality = uploadQuality.value;
+  if (quality === 'original') {
+    // Original does not need a browser preview: it is the user's exact file.
+    return isMp4OrWebm(uploadMeta.file) &&
+      uploadMeta.file.size <= MAX_UPLOAD_BYTES;
+  }
+  return uploadMeta.ready;
+}
+
+function syncUploadControls() {
+  startUploadButton.disabled = !uploadCanStart();
+  cancelUploadButton.textContent = uploadBusy ? 'Cancel upload' : 'Close';
+  uploadFileInput.disabled = uploadBusy;
+  uploadTitle.disabled = uploadBusy;
+  uploadQuality.disabled = uploadBusy;
+}
+
+function updateUploadInfo() {
+  if (!uploadMeta) {
+    uploadFileInfo.textContent = 'Choose an MP4 or WebM file to upload.';
+    uploadFileInfo.classList.remove('warn');
+    return;
+  }
+  const file = uploadMeta.file;
+  const originalAllowed = isMp4OrWebm(file);
+  const originalOption = uploadQuality.querySelector('option[value="original"]');
+  originalOption.disabled = !originalAllowed;
+  if (!originalAllowed && uploadQuality.value === 'original')
+    uploadQuality.value = '720p';
+
+  const parts = [file.name, formatBytes(file.size)];
+  if (uploadMeta.ready) {
+    parts.push(uploadMeta.width + '×' + uploadMeta.height);
+    parts.push(formatClock(uploadMeta.duration));
+  } else if (uploadMeta.error) {
+    parts.push('unreadable');
+  } else {
+    parts.push('reading metadata...');
+  }
+  let text = parts.join(' · ');
+  let warn = false;
+  if (uploadMeta.error) {
+    text += ' · ' + uploadMeta.error;
+    if (uploadQuality.value === 'original' && isMp4OrWebm(file)) {
+      text += ' Original can still upload this file unchanged.';
+    } else {
+      text += ' Choose a file the browser can decode to re-encode it.';
+    }
+    warn = true;
+  } else if (uploadMeta.ready) {
+    const quality = uploadQuality.value;
+    if (quality === 'original') {
+      if (!originalAllowed) {
+        text += ' · Original only accepts MP4/WebM; choose a quality to re-encode.';
+        warn = true;
+      } else if (file.size > MAX_UPLOAD_BYTES) {
+        text += ' · Too large for Original (100 MB max); choose a lower quality.';
+        warn = true;
+      } else {
+        text += ' · Uploaded unchanged.';
+      }
+    } else {
+      const profile = uploadProfiles[quality];
+      const target = uploadTargetDimensions(uploadMeta, profile);
+      text += ' → ' + target.width + '×' + target.height + ' at up to ' +
+        (profile.bitrate / 1000000) + ' Mbps (browser re-encode).';
+    }
+  }
+  uploadFileInfo.textContent = text;
+  uploadFileInfo.classList.toggle('warn', warn);
+  syncUploadControls();
+}
+
+function resetUploadModal() {
+  uploadFileInput.value = '';
+  uploadTitle.value = '';
+  uploadQuality.value = 'original';
+  uploadQuality.querySelector('option[value="original"]').disabled = false;
+  uploadPreview.hidden = true;
+  uploadPreview.removeAttribute('src');
+  uploadPreview.load();
+  uploadMeta = null;
+  uploadBusy = false;
+  uploadAbort = false;
+  uploadXhr = null;
+  setUploadProgress(0, false);
+  setUploadStatus('');
+  updateUploadInfo();
+  syncUploadControls();
+}
+
+function openUploadModal() {
+  if (uploadBusy) return;
+  if (uploadObjectUrl) {
+    URL.revokeObjectURL(uploadObjectUrl);
+    uploadObjectUrl = '';
+  }
+  resetUploadModal();
+  uploadModal.hidden = false;
+  uploadFileInput.focus();
+}
+
+function closeUploadModal() {
+  if (uploadBusy) {
+    if (!confirm('Cancel the upload in progress?')) return;
+    uploadAbort = true;
+    if (uploadXhr) uploadXhr.abort();
+    if (uploadCancel) uploadCancel();
+  }
+  uploadModal.hidden = true;
+  uploadPreview.pause();
+  uploadPreview.removeAttribute('src');
+  uploadPreview.load();
+  if (uploadObjectUrl) {
+    const url = uploadObjectUrl;
+    uploadObjectUrl = '';
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+  }
+  uploadMeta = null;
+  uploadBusy = false;
+  uploadAbort = false;
+  uploadXhr = null;
+  uploadCancel = null;
+  setUploadProgress(0, false);
+  syncUploadControls();
+}
+
+function onUploadFileChange() {
+  if (uploadBusy) return;
+  if (uploadObjectUrl) {
+    URL.revokeObjectURL(uploadObjectUrl);
+    uploadObjectUrl = '';
+  }
+  uploadMeta = null;
+  uploadPreview.hidden = true;
+  uploadPreview.removeAttribute('src');
+  uploadPreview.load();
+  setUploadProgress(0, false);
+  setUploadStatus('');
+  const file = uploadFileInput.files[0];
+  if (!file) {
+    updateUploadInfo();
+    return;
+  }
+  uploadObjectUrl = URL.createObjectURL(file);
+  uploadMeta = {
+    file, ready: false, duration: 0, width: 0, height: 0, error: ''
+  };
+  uploadTitle.value = file.name.replace(/\.[^.]+$/, '').slice(0, 120);
+  uploadPreview.src = uploadObjectUrl;
+  uploadPreview.hidden = false;
+  uploadPreview.onloadedmetadata = () => {
+    if (!uploadMeta || uploadMeta.file !== file) return;
+    uploadMeta.ready = true;
+    uploadMeta.duration = Number.isFinite(uploadPreview.duration)
+      ? uploadPreview.duration : 0;
+    uploadMeta.width = uploadPreview.videoWidth || 0;
+    uploadMeta.height = uploadPreview.videoHeight || 0;
+    updateUploadInfo();
+  };
+  uploadPreview.onerror = () => {
+    if (!uploadMeta || uploadMeta.file !== file) return;
+    uploadMeta.error = 'This browser cannot preview the video.';
+    updateUploadInfo();
+  };
+  uploadPreview.load();
+  updateUploadInfo();
+}
+
+function chooseUploadMime(hasAudio) {
+  if (!window.MediaRecorder) return '';
+  const candidates = hasAudio ? [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm'
+  ] : [
+    'video/mp4;codecs=avc1.42E01E',
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm'
+  ];
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || '';
+}
+
+async function transcodeUpload(file, quality, onProgress) {
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream)
+    throw new Error('This browser cannot re-encode video.');
+  const profile = uploadProfiles[quality];
+  if (!profile) throw new Error('Unknown quality.');
+
+  // Create and resume the audio graph before the first await so the click
+  // still counts as a user gesture in browsers with strict autoplay rules.
+  const AudioCtor = window.AudioContext || window.webkitAudioContext;
+  let audioContext = null;
+  if (AudioCtor) {
+    try {
+      audioContext = new AudioCtor();
+      audioContext.resume().catch(() => {});
+    } catch (_) { }
+  }
+
+  const video = document.createElement('video');
+  video.src = uploadObjectUrl;
+  video.preload = 'auto';
+  video.playsInline = true;
+  video.crossOrigin = 'anonymous';
+  await new Promise((resolve, reject) => {
+    video.onloadedmetadata = resolve;
+    video.onerror = () => reject(new Error('The browser cannot decode this video.'));
+  });
+  if (!video.videoWidth || !video.videoHeight)
+    throw new Error('The video has no video track.');
+  if (uploadAbort) {
+    if (audioContext) {
+      try { audioContext.close(); } catch (_) { }
+    }
+    throw new Error('Upload cancelled');
+  }
+
+  const target = uploadTargetDimensions({
+    width: video.videoWidth,
+    height: video.videoHeight
+  }, profile);
+  const canvas = document.createElement('canvas');
+  canvas.width = target.width;
+  canvas.height = target.height;
+  const context = canvas.getContext('2d');
+  context.drawImage(video, 0, 0, target.width, target.height);
+
+  let audioTracks = [];
+  if (audioContext) {
+    try {
+      const source = audioContext.createMediaElementSource(video);
+      const destination = audioContext.createMediaStreamDestination();
+      source.connect(destination);
+      audioTracks = destination.stream.getAudioTracks();
+    } catch (_) { }
+  }
+  if (!audioTracks.length && video.captureStream) {
+    try { audioTracks = video.captureStream().getAudioTracks(); } catch (_) { }
+  }
+  if (!audioTracks.length)
+    video.volume = 0;
+
+  const canvasStream = canvas.captureStream(profile.fps);
+  const stream = new MediaStream();
+  canvasStream.getVideoTracks().forEach((track) => stream.addTrack(track));
+  audioTracks.forEach((track) => stream.addTrack(track));
+  const mime = chooseUploadMime(audioTracks.length > 0);
+  if (!mime)
+    throw new Error('This browser has no supported video encoder.');
+
+  const recorder = new MediaRecorder(stream, {
+    mimeType: mime,
+    videoBitsPerSecond: profile.bitrate,
+    audioBitsPerSecond: 128000
+  });
+  const chunks = [];
+  let videoError = null;
+  let raf = 0;
+  uploadCancel = () => {
+    video.pause();
+    if (recorder.state !== 'inactive') recorder.stop();
+  };
+  const stopped = new Promise((resolve, reject) => {
+    recorder.ondataavailable = (event) => {
+      if (event.data && event.data.size) chunks.push(event.data);
+    };
+    recorder.onerror = (event) =>
+      reject(event.error || new Error('The browser could not encode the video.'));
+    recorder.onstop = () => resolve(new Blob(chunks, {
+      type: recorder.mimeType || mime
+    }));
+  });
+
+  video.onerror = () => {
+    videoError = new Error('The browser could not decode the video.');
+    if (recorder.state !== 'inactive') recorder.stop();
+  };
+  video.onended = () => {
+    if (recorder.state !== 'inactive') recorder.stop();
+  };
+  video.ontimeupdate = () => {
+    if (video.duration > 0)
+      onProgress(Math.min(1, video.currentTime / video.duration));
+  };
+
+  try {
+    recorder.start(250);
+    await video.play();
+    const draw = () => {
+      if (video.ended || videoError) return;
+      context.drawImage(video, 0, 0, target.width, target.height);
+      raf = requestAnimationFrame(draw);
+    };
+    draw();
+    const blob = await stopped;
+    if (uploadAbort) throw new Error('Upload cancelled');
+    if (videoError) throw videoError;
+    if (!blob.size) throw new Error('The re-encoded video is empty.');
+    return {
+      blob,
+      mime: recorder.mimeType || mime,
+      width: target.width,
+      height: target.height,
+      durationMs: Math.round((video.duration || 0) * 1000),
+      fps: profile.fps
+    };
+  } finally {
+    uploadCancel = null;
+    cancelAnimationFrame(raf);
+    video.pause();
+    try { stream.getTracks().forEach((track) => track.stop()); } catch (_) { }
+    if (audioContext) {
+      try { audioContext.close(); } catch (_) { }
+    }
+    video.removeAttribute('src');
+    video.load();
+  }
+}
+
+function uploadBlob(blob, mime, params, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    uploadXhr = xhr;
+    xhr.open('POST', '/api/uploads?' + params.toString(), true);
+    xhr.setRequestHeader('content-type', mime);
+    xhr.timeout = 30 * 60 * 1000;
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total)
+        onProgress(event.loaded / event.total);
+    };
+    xhr.onload = () => {
+      uploadXhr = null;
+      let data = {};
+      try { data = JSON.parse(xhr.responseText || '{}'); } catch (_) { }
+      if (xhr.status === 200 && data.ok) resolve(data);
+      else reject(new Error(data.error || ('Upload failed (HTTP ' + xhr.status + ')')));
+    };
+    xhr.onerror = () => {
+      uploadXhr = null;
+      reject(new Error('Network error while uploading the video.'));
+    };
+    xhr.onabort = () => {
+      uploadXhr = null;
+      reject(new Error('Upload cancelled'));
+    };
+    xhr.ontimeout = () => {
+      uploadXhr = null;
+      reject(new Error('The upload timed out.'));
+    };
+    xhr.send(blob);
+  });
+}
+
+async function startUpload() {
+  if (!uploadCanStart() || uploadBusy) return;
+  const file = uploadMeta.file;
+  const quality = uploadQuality.value;
+  const title = uploadTitle.value.trim() ||
+    file.name.replace(/\.[^.]+$/, '').slice(0, 120);
+
+  uploadBusy = true;
+  uploadAbort = false;
+  syncUploadControls();
+  setUploadProgress(0, true);
+  setUploadStatus(quality === 'original'
+    ? 'Uploading the original file...'
+    : 'Encoding in the browser...');
+
+  try {
+    let result;
+    if (quality === 'original') {
+      if (!isMp4OrWebm(file))
+        throw new Error('Original upload only accepts MP4 or WebM files.');
+      if (file.size > MAX_UPLOAD_BYTES)
+        throw new Error('The file is larger than 100 MB. Choose a lower quality.');
+      result = {
+        blob: file,
+        mime: (file.type === 'video/webm' || /\.webm$/i.test(file.name))
+          ? 'video/webm' : 'video/mp4',
+        width: uploadMeta.width,
+        height: uploadMeta.height,
+        durationMs: Math.round(uploadMeta.duration * 1000),
+        fps: 0
+      };
+    } else {
+      result = await transcodeUpload(file, quality, (value) => {
+        setUploadProgress(value * 100, true);
+        setUploadStatus('Encoding in the browser... ' +
+          Math.round(value * 100) + '%');
+      });
+    }
+
+    if (uploadAbort)
+      throw new Error('Upload cancelled');
+    if (!result.blob.size)
+      throw new Error('The video is empty.');
+    if (result.blob.size > MAX_UPLOAD_BYTES)
+      throw new Error('The resulting video is larger than 100 MB. Choose a lower quality.');
+
+    const params = new URLSearchParams({ title, quality });
+    if (result.width) params.set('width', String(result.width));
+    if (result.height) params.set('height', String(result.height));
+    if (result.durationMs) params.set('durationMs', String(result.durationMs));
+    if (quality !== 'original') {
+      const codecs = codecNames(result.mime);
+      if (codecs.video) params.set('vcodec', codecs.video);
+      if (codecs.audio) params.set('acodec', codecs.audio);
+    }
+
+    setUploadStatus('Uploading...');
+    setUploadProgress(0, true);
+    const data = await uploadBlob(result.blob, result.mime, params, (value) => {
+      setUploadProgress(value * 100, true);
+      setUploadStatus('Uploading... ' + Math.round(value * 100) + '%');
+    });
+    await copy(data.url);
+    showToast('Video uploaded');
+    setUploadProgress(100, true);
+    uploadModal.hidden = true;
+    uploadPreview.pause();
+    uploadPreview.removeAttribute('src');
+    uploadPreview.load();
+    if (uploadObjectUrl) {
+      const url = uploadObjectUrl;
+      uploadObjectUrl = '';
+      setTimeout(() => URL.revokeObjectURL(url), 3000);
+    }
+    uploadMeta = null;
+    uploadCancel = null;
+    uploadBusy = false;
+    await load();
+  } catch (error) {
+    if (uploadAbort || uploadModal.hidden)
+      return;
+    setUploadStatus(error.message || 'Could not upload the video.', true);
+    uploadBusy = false;
+    syncUploadControls();
+  } finally {
+    if (!uploadModal.hidden) {
+      uploadBusy = false;
+      syncUploadControls();
+    }
+  }
+}
+
+$('openUpload').addEventListener('click', openUploadModal);
+uploadFileInput.addEventListener('change', onUploadFileChange);
+uploadQuality.addEventListener('change', updateUploadInfo);
+startUploadButton.addEventListener('click', startUpload);
+cancelUploadButton.addEventListener('click', closeUploadModal);
+uploadModal.addEventListener('click', (event) => {
+  if (event.target === uploadModal) closeUploadModal();
+});
+
 $('tabs').addEventListener('click', (event) => {
   const button = event.target.closest('button[data-filter]');
   if (!button) return;

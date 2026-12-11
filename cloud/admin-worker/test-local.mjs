@@ -182,6 +182,35 @@ check("clip quality metadata", !!clipRecord && clipRecord.width === 1280 &&
   clipRecord.videoCodec === "h264" && clipRecord.audioCodec === "aac",
   JSON.stringify(clipRecord));
 
+res = await call("/api/uploads?title=Manual%20Test&quality=720p" +
+  "&width=1280&height=720&durationMs=4000&fps=30&vcodec=h264&acodec=aac", {
+  method: "POST", headers: { "content-type": "video/mp4", "origin": origin,
+    "content-length": "2048" }, body: new Uint8Array(2048)
+}, cookie);
+const manual = await res.json();
+check("manual upload", res.status === 200 && manual.ok &&
+  manual.key.includes("-upload-") && manual.quality === "720p",
+  JSON.stringify(manual));
+res = await call("/api/videos", {}, cookie);
+list = await res.json();
+const manualRecord = list.videos.find(v => v.key === manual.key);
+check("manual upload metadata", !!manualRecord && manualRecord.manual === true &&
+  manualRecord.clip === false && manualRecord.quality === "720p" &&
+  manualRecord.width === 1280 && manualRecord.height === 720 &&
+  manualRecord.durationMs === 4000 && manualRecord.fps === 30 &&
+  Math.round(manualRecord.bitrate) === 4096,
+  JSON.stringify(manualRecord));
+res = await call("/" + manual.key);
+const manualHtml = await res.text();
+check("manual watch page", res.status === 200 &&
+  manualHtml.includes('data-manual="1"') && manualHtml.includes("1280×720"),
+  res.status + " " + manualHtml.length);
+res = await call("/api/videos/action", { method: "POST",
+  body: JSON.stringify({ key: manual.key, action: "delete" }),
+  headers: { "content-type": "application/json" } }, cookie);
+check("manual upload delete", res.status === 200 &&
+  (await res.json()).status === "deleted" && !bucket.map.has(manual.key));
+
 res = await call("/api/videos");
 check("api requires auth", res.status === 401);
 res = await call("/_admin/state.json");

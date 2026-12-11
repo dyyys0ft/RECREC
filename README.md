@@ -34,6 +34,10 @@ New to Cloudflare or Hex? Follow the step-by-step guide with screenshots
 </p>
 
 <p align="center">
+  <img src="docs/screenshots/recrec-admin-upload.png" alt="RECREC manual upload dialog with quality presets" width="900">
+</p>
+
+<p align="center">
   <img src="docs/screenshots/recrec-uploads.png" alt="RECREC local upload history and recovery tasks" width="620">
 </p>
 
@@ -120,6 +124,14 @@ active video also has an **Edit** button: drag the In/Out handles (or tap the
 timeline) to preview the cut live, download a small clip, or publish it as a new
 video with its own share link. Clips are recorded in the browser and show
 "Clip sin transcripción" until transcribed.
+
+The panel also has an **Upload video** button: choose any local MP4/WebM, set a
+title and a quality preset. **Original** uploads the exact file (up to 100 MB);
+**1080p**, **720p** and **480p** re-encode in the browser while the video plays.
+Manual uploads show their quality in the panel and "Vídeo subido manualmente"
+in the watch page (they have no transcript). This path goes through the Worker
+R2 binding, not the app's S3 keys, so it keeps working when automatic uploads
+need new credentials.
 
 For a new Cloudflare account, **CLOUD -> Create admin site automatically**
 does the whole setup: it creates the R2 bucket, deploys the admin panel to
