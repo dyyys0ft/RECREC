@@ -1,5 +1,6 @@
 #include "app/App.h"
 #include "app/Transcriber.h"
+#include "app/VideoTools.h"
 #include "util/Log.h"
 
 #include <windows.h>
@@ -50,6 +51,16 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 {
     int argc = 0;
     auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv && argc >= 4 && std::wstring(argv[1]) == L"--webversion")
+    {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        std::wstring error;
+        auto ok = recrec::CreateWebVersion(argv[2], argv[3], error);
+        recrec::Log(ok ? L"CLI: web version saved"
+                       : L"CLI: web version failed: " + error);
+        LocalFree(argv);
+        return ok ? 0 : 1;
+    }
     if (argv && argc >= 2 && std::wstring(argv[1]) == L"--transcribe")
     {
         // COM must be initialised (Media Foundation decodes the audio).

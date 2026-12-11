@@ -101,6 +101,18 @@ pulsas **Open admin panel**. También puedes rotarla con **New password**.
 
 ![Panel de administración](screenshots/recrec-admin.png)
 
+Cada vídeo activo tiene un botón **Edit**. Abre un editor con el reproductor y
+dos puntos, **In** y **Out** (puedes fijarlos desde el playhead). Desde ahí:
+
+- **Download clip** graba el fragmento en el navegador y lo descarga.
+- **Publish clip** lo sube a R2 como un vídeo nuevo, con su propio enlace para
+  compartir. El clip aparece en el panel y se puede renombrar, compartir,
+  desactivar o borrar como los demás.
+- Los clips no tienen transcripción propia; el visor muestra
+  “Clip sin transcripción”.
+
+La grabación del clip es en tiempo real: un clip de 20 s tarda ~20 s.
+
 ### Paso 5: probar una grabación
 
 1. Graba algo con RECREC.
@@ -206,7 +218,16 @@ Elige **una** de las dos opciones.
    | Public URL | `https://recrec.pages.dev` o la URL del Worker |
    | Folder in the bucket | `recrec` |
 
-3. Pulsa **Save**. El estado debe decir **Ready**.
+3. Deja activado **Optimize uploads for web (720p)** para que los vídeos
+   grandes se suban como una copia más ligera (720p, ~3 Mbps) y el visor cargue
+   rápido. El original se queda en tu equipo. Necesita **ffmpeg**; si no está
+   instalado, RECREC sube el original. Puedes instalarlo con:
+
+   ```powershell
+   winget install Gyan.FFmpeg
+   ```
+
+4. Pulsa **Save**. El estado debe decir **Ready**.
 
 ![Diálogo de configuración de Cloudflare R2](screenshots/recrec-cloud-dialog.png)
 
@@ -278,6 +299,8 @@ detecta el idioma. Es una descarga única; después funciona sin conexión.
 | El vídeo da 410 | Está desactivado o eliminado | Actívalo de nuevo desde el panel |
 | El botón Audio to text está desactivado | Hex no está instalado o no está en el PATH | Instala Hex y comprueba `hex --version` |
 | La transcripción tarda | El modelo se está descargando o el vídeo es largo | Espera; el visor se actualiza solo |
+| El vídeo tarda en abrir en el visor | El archivo es grande o la conexión es lenta | Activa **Optimize uploads for web (720p)** e instala ffmpeg; vuelve a subir el vídeo |
+| No aparece el botón Edit | El vídeo está desactivado o eliminado | Actívalo primero |
 | El token de Cloudflare falla | Es un token de cuenta, no de usuario | Usa el enlace **Create token...** de la app |
 
 ---
@@ -295,6 +318,9 @@ detecta el idioma. Es una descarga única; después funciona sin conexión.
 - Los vídeos desactivados o eliminados devuelven 410, y su transcripción
   devuelve 404.
 - Hex ejecuta el modelo en tu equipo; el audio no se sube a Cloudflare.
+- **Optimize uploads for web** usa ffmpeg y crea una copia 720p para el visor;
+  el original local no se modifica. Los clips del editor se publican como
+  vídeos activos y se pueden desactivar o borrar desde el panel.
 
 ---
 

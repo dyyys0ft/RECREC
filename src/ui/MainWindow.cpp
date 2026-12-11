@@ -7,6 +7,7 @@
 #include "app/Localization.h"
 #include "app/AdminAuth.h"
 #include "app/CloudflareSetup.h"
+#include "app/VideoTools.h"
 #include "net/R2Uploader.h"
 #include "ui/CloudSettingsDialog.h"
 #include "ui/CloudflareSetupDialog.h"
@@ -1894,6 +1895,17 @@ namespace recrec
             Tr(L"Copy the link when the upload finishes",
                 L"Copiar el enlace al terminar la subida")));
 
+        m_webOptimizeBox = MakeSwitch(m_settings->webOptimize);
+        m_webOptimizeBox.Click([this](auto const&, RoutedEventArgs const&)
+        {
+            auto checked = m_webOptimizeBox.IsChecked();
+            m_settings->webOptimize = checked ? checked.Value() : false;
+            m_settings->Save();
+        });
+        cloudPanel.Children().Append(SwitchLine(m_webOptimizeBox,
+            Tr(L"Optimize uploads for web (720p)",
+                L"Optimizar subidas para web (720p)")));
+
         m_cloudStatusText = Label(L"", 11.5, Brush(152, 152, 160));
         m_cloudStatusText.TextWrapping(TextWrapping::Wrap);
         cloudPanel.Children().Append(m_cloudStatusText);
@@ -2707,9 +2719,48 @@ namespace recrec
         m_lastUploadPercent.store(-1);
         SetStatus(Tr(L"Uploading video", L"Subiendo vídeo"));
 
-        std::thread([this, path, config]
+        bool webOptimize = m_settings->webOptimize;
+        std::thread([this, path, config, webOptimize]
         {
-            auto result = UploadToCloud(config, path, [this](double value)
+            std::wstring uploadPath = path;
+            std::wstring webPath;
+            if (webOptimize)
+            {
+                std::error_code sizeError;
+                auto size = std::filesystem::file_size(path, sizeError);
+                if (!sizeError && size > 50ull * 1024 * 1024 &&
+                    !FindFfmpeg().empty())
+                {
+                    auto tempDir = std::filesystem::temp_directory_path() /
+                        L"recrec-web";
+                    std::filesystem::create_directories(tempDir, sizeError);
+                    webPath = (tempDir /
+                        std::filesystem::path(path).filename()).wstring();
+                    m_window.DispatcherQueue().TryEnqueue([this]
+                    {
+                        if (m_uploadBannerDetail)
+                            m_uploadBannerDetail.Text(winrt::hstring(Tr(
+                                L"Preparing 720p...", L"Preparando 720p...")));
+                        SetStatus(Tr(L"Preparing 720p web version...",
+                            L"Preparando versión web 720p..."));
+                    });
+                    std::wstring webError;
+                    if (CreateWebVersion(path, webPath, webError))
+                    {
+                        uploadPath = webPath;
+                        Log(L"Cloud: web version ready " + webPath);
+                    }
+                    else
+                    {
+                        Log(L"Cloud: web version failed: " + webError);
+                        std::filesystem::remove(webPath, sizeError);
+                        webPath.clear();
+                    }
+                }
+            }
+
+            auto result = UploadToCloud(config, uploadPath,
+                [this](double value)
             {
                 auto percent = static_cast<int>(value * 100.0 + 0.5);
                 if (m_lastUploadPercent.exchange(percent) == percent)
@@ -2730,6 +2781,12 @@ namespace recrec
                             3.0 * (percent < 0 ? 0 : percent));
                 });
             });
+
+            if (!webPath.empty())
+            {
+                std::error_code removeError;
+                std::filesystem::remove(webPath, removeError);
+            }
 
             m_window.DispatcherQueue().TryEnqueue([this, result, path]
             {
@@ -2947,6 +3004,8 @@ namespace recrec
         m_systemAudioBox.IsChecked(m_settings->systemAudio);
         if (m_systemGainBox)
             m_systemGainBox.SelectedIndex(m_settings->systemGainDb / 6);
+        if (m_webOptimizeBox)
+            m_webOptimizeBox.IsChecked(m_settings->webOptimize);
         m_showHudBox.IsChecked(m_settings->showHud);
         m_webcamBox.IsChecked(m_settings->webcamEnabled);
         if (m_recordHudBox)

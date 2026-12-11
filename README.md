@@ -70,14 +70,21 @@ automatically. Configure the endpoint, bucket, API token and public URL in
 **CLOUD > Configure connection...**; after saving a recording, RECREC uploads it
 in the background, copies the public link and keeps the local file. Files over
 3 GB use multipart upload. The feature is off by default and the credentials
-stay in the per-user settings file.
+stay in the per-user settings file. Videos over 50 MB are transcoded with
+ffmpeg to a web-friendly 720p/~3 Mbps copy before upload, so the viewer starts
+faster; the local original is kept. The CLOUD switch **Optimize uploads for web
+(720p)** is on by default; ffmpeg is external (the app finds it on PATH or in
+the WinGet links folder and falls back to the original when it is missing).
 
 An optional password-protected **admin panel** (Cloudflare Worker or Pages)
 lists every upload with its date and size, share counters, and the disabled
 and deleted videos. It also serves the links, so disabling or deleting a video
 really blocks it. A storage bar at the top compares the used space with the
 10 GB included in the R2 Free plan (extra storage at $0.015/GB-month). Each
-active video has a **Play** button that opens its watch page in a new tab.
+active video has a **Play** button that opens its watch page in a new tab. Each
+active video also has an **Edit** button: set in/out points, download a small
+clip, or publish it as a new video with its own share link. Clips are recorded
+in the browser and show "Clip sin transcripción" until transcribed.
 
 For a new Cloudflare account, **CLOUD -> Create admin site automatically**
 does the whole setup: it creates the R2 bucket, deploys the admin panel to

@@ -57,6 +57,7 @@ namespace recrec
         // Optional upload of finished recordings to Cloudflare R2 (S3 API).
         bool cloudEnabled = false;
         bool cloudCopyLink = true;
+        bool webOptimize = true;
         std::wstring cloudEndpoint;
         std::wstring cloudBucket;
         std::wstring cloudAccessKey;

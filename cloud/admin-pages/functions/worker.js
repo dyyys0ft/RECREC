@@ -191,8 +191,10 @@ async function reconcile(env, state) {
 }
 
 function isVideoKey(key) {
-  return typeof key === "string" && key.startsWith(VIDEO_PREFIX) &&
-    key.toLowerCase().endsWith(".mp4");
+  if (typeof key !== "string" || !key.startsWith(VIDEO_PREFIX))
+    return false;
+  const lower = key.toLowerCase();
+  return lower.endsWith(".mp4") || lower.endsWith(".webm");
 }
 
 function publicList(origin, state, quotaBytes) {
@@ -209,6 +211,7 @@ function publicList(origin, state, quotaBytes) {
       lastShared: value.lastShared || null,
       views: value.views || 0,
       deletedAt: value.deletedAt || null,
+      clip: !!value.clip,
       url: videoUrl(origin, key),
     }))
     .sort((a, b) => String(b.uploaded).localeCompare(String(a.uploaded)));
@@ -272,6 +275,46 @@ async function handleApi(request, env) {
     const quotaBytes = Math.max(1, Number(env.STORAGE_QUOTA_GB || 10)) *
       1024 * 1024 * 1024;
     return json(publicList(url.origin, state, quotaBytes));
+  }
+  if (url.pathname === "/api/clips" && request.method === "POST") {
+    const origin = request.headers.get("Origin");
+    if (origin && origin !== url.origin) return json({ error: "bad origin" }, 403);
+    const contentType = String(request.headers.get("content-type") || "")
+      .split(";")[0].trim().toLowerCase();
+    const ext = contentType === "video/mp4" ? ".mp4"
+      : contentType === "video/webm" ? ".webm" : "";
+    if (!ext) return json({ error: "unsupported clip type" }, 400);
+    const length = Number(request.headers.get("content-length") || 0);
+    if (length > 100 * 1024 * 1024)
+      return json({ error: "clip too large" }, 413);
+    const sourceKey = String(url.searchParams.get("source") || "");
+    const sourceName = sourceKey.split("/").pop().replace(/\.[^.]+$/, "");
+    const requested = String(url.searchParams.get("title") || "").trim();
+    const title = (requested || (sourceName + " clip")).slice(0, 120);
+    const safe = title.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-zA-Z0-9._ -]/g, "").trim().replace(/\s+/g, "-")
+      .slice(0, 48) || "clip";
+    const now = new Date();
+    const datePath = now.toISOString().slice(0, 10).replace(/-/g, "/");
+    const key = VIDEO_PREFIX + datePath + "/" + safe + "-clip-" +
+      crypto.randomUUID().slice(0, 6) + ext;
+    const object = await env.BUCKET.put(key, request.body, {
+      httpMetadata: { contentType, cacheControl: "no-store" },
+    });
+    const state = await loadState(env);
+    state.videos[key] = {
+      uploaded: now.toISOString(),
+      size: object.size,
+      status: "active",
+      sharedCount: 0,
+      lastShared: null,
+      views: 0,
+      title,
+      clip: true,
+    };
+    await saveState(env, state);
+    return json({ ok: true, key, url: videoUrl(url.origin, key),
+      size: object.size });
   }
   if (url.pathname === "/api/videos/action" && request.method === "POST") {
     const origin = request.headers.get("Origin");
@@ -544,6 +587,7 @@ footer{text-align:center;color:#5f5f68;font-size:11px;margin-top:24px}
         <button id="copyText" type="button" disabled>Copiar texto</button>
       </div>
       <div class="transcript-box" id="transcript" data-transcript-key="${safeKey}"
+        data-clip="${record.clip ? "1" : "0"}"
         data-transcript-url="/transcript/${encodedKey}">
         <div class="transcript-empty"><strong>Transcripción pendiente</strong>
           Aparecerá aquí cuando RECREC termine de transcribir el vídeo.</div>
@@ -720,8 +764,14 @@ async function loadTranscript() {
   try {
     const res = await fetch(transcriptBox.dataset.transcriptUrl, { cache: 'no-store' });
     if (res.status === 404) {
-      setTranscriptPill('Pendiente', false);
       setTranscriptCopyEnabled(false);
+      if (transcriptBox.dataset.clip === '1') {
+        setTranscriptPill('Sin transcripción', false);
+        transcriptBox.innerHTML = '<div class="transcript-empty"><strong>Clip sin transcripción</strong>' +
+          'Este clip se creó desde el editor y no tiene transcripción.</div>';
+        return;
+      }
+      setTranscriptPill('Pendiente', false);
       transcriptBox.innerHTML = '<div class="transcript-empty"><strong>Transcripción pendiente</strong>' +
         'Aparecerá aquí cuando RECREC termine de transcribir el vídeo.</div>';
       schedulePoll();
@@ -988,6 +1038,20 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#22c55e;color:#08130c;
   padding:10px 16px;border-radius:999px;font-weight:600;font-size:12.5px;opacity:0;pointer-events:none;transition:opacity .2s}
 .toast.show{opacity:1}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.72);display:grid;place-items:center;z-index:30;padding:16px}
+.modal[hidden]{display:none}
+.editor{width:min(940px,96vw);max-height:94vh;overflow:auto;background:#17171a;border:1px solid #29292e;border-radius:16px;padding:16px}
+.editor h2{font-size:16px;margin:0 0 10px}
+.editor video{width:100%;max-height:48vh;background:#000;border-radius:12px}
+.editor .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.editor label{color:#a8a8b0;font-size:12px}
+.editor input[type=number]{width:96px;padding:7px 8px;border-radius:8px;border:1px solid #3a3a42;background:#1b1b1e;color:#f5f5f7;font:inherit}
+.editor button{border:1px solid #3a3a42;background:#232327;color:#e8e8ee;border-radius:8px;padding:7px 10px;font:500 12px inherit;cursor:pointer}
+.editor button:hover{border-color:#5a5a64}
+.editor button.primary{background:#22c55e;border-color:#22c55e;color:#08130c}
+.editor button:disabled{opacity:.45;cursor:default}
+.editor .hint{color:#82828a;font-size:11.5px;margin:10px 0 0}
+.editor .status{color:#6ee7a0;font-size:12px;min-height:18px;margin:8px 0 0}
 @media(max-width:640px){main{padding:16px} input.search{width:100%;margin-left:0}}
 </style></head><body>
 <header>
@@ -1033,6 +1097,26 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
   </div>
   <footer>Links are served through this Worker. Disabled and deleted videos return 410. Delete removes the file from R2.</footer>
 </main>
+<div class="modal" id="editorModal" hidden>
+  <div class="editor">
+    <h2 id="editorTitle">Edit clip</h2>
+    <video id="editorVideo" controls playsinline preload="metadata"></video>
+    <div class="row">
+      <label>In <input id="clipIn" type="number" min="0" step="0.1" value="0"></label>
+      <button id="setIn" type="button">Set from playhead</button>
+      <label>Out <input id="clipOut" type="number" min="0" step="0.1" value="0"></label>
+      <button id="setOut" type="button">Set from playhead</button>
+      <span id="clipInfo" class="shared"></span>
+    </div>
+    <div class="row">
+      <button id="downloadClip" type="button">Download clip</button>
+      <button id="publishClip" type="button" class="primary">Publish clip</button>
+      <button id="closeEditor" type="button">Close</button>
+    </div>
+    <p class="status" id="clipStatus"></p>
+    <p class="hint">The clip is recorded in real time from the player. Publish it to get a new share link; download it to keep a local file.</p>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 <script>
 let videos = [];
@@ -1108,6 +1192,10 @@ function render() {
       play.target = '_blank';
       play.rel = 'noopener';
       actions.append(play);
+      const edit = document.createElement('button');
+      edit.textContent = 'Edit';
+      edit.onclick = () => openEditor(v);
+      actions.append(edit);
     }
     if (v.status !== 'deleted') {
       const share = document.createElement('button');
@@ -1172,6 +1260,174 @@ async function act(key, action, extra) {
   if (action === 'share' && data.url) await copy(data.url);
   await load();
 }
+const editorModal = $('editorModal');
+const editorVideo = $('editorVideo');
+const clipIn = $('clipIn');
+const clipOut = $('clipOut');
+const clipInfo = $('clipInfo');
+const clipStatus = $('clipStatus');
+let editorSource = null;
+let editorBusy = false;
+
+function streamUrl(key) {
+  return '/stream/' + key.split('/').map(encodeURIComponent).join('/');
+}
+function formatClock(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return (h ? h + ':' : '') + String(m).padStart(2, '0') + ':' +
+    String(s).padStart(2, '0');
+}
+function setEditorBusy(busy, text) {
+  editorBusy = busy;
+  for (const id of ['downloadClip', 'publishClip', 'setIn', 'setOut']) {
+    const button = $(id);
+    if (button) button.disabled = busy;
+  }
+  if (text !== undefined) clipStatus.textContent = text;
+}
+function openEditor(v) {
+  editorSource = v;
+  editorVideo.pause();
+  editorVideo.src = streamUrl(v.key);
+  editorVideo.load();
+  $('editorTitle').textContent = 'Edit clip · ' + (v.title || v.name);
+  clipIn.value = '0';
+  clipOut.value = '0';
+  clipInfo.textContent = 'Loading...';
+  clipStatus.textContent = '';
+  editorModal.hidden = false;
+  setEditorBusy(true, 'Loading video...');
+}
+function closeEditor() {
+  editorVideo.pause();
+  editorVideo.removeAttribute('src');
+  editorVideo.load();
+  editorModal.hidden = true;
+  editorSource = null;
+  setEditorBusy(false, '');
+}
+editorVideo.addEventListener('loadedmetadata', () => {
+  if (!editorSource) return;
+  clipIn.value = '0';
+  clipOut.value = String(Math.max(0, Math.floor(editorVideo.duration * 10) / 10));
+  clipInfo.textContent = 'Duration ' + formatClock(editorVideo.duration) +
+    ' · source ' + formatBytes(editorSource.size);
+  setEditorBusy(false, 'Set the in and out points.');
+});
+editorVideo.addEventListener('error', () => {
+  if (!editorSource) return;
+  setEditorBusy(false, 'The video could not be loaded.');
+});
+async function recordClip() {
+  if (!window.MediaRecorder || !editorVideo.captureStream)
+    throw new Error('This browser cannot record clips.');
+  const start = Math.max(0, Number(clipIn.value) || 0);
+  const end = Math.min(editorVideo.duration || 0, Number(clipOut.value) || 0);
+  if (!(end > start + 0.2))
+    throw new Error('Set an out point after the in point.');
+  const stream = editorVideo.captureStream();
+  const candidates = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm'
+  ];
+  const mime = candidates.find(type => MediaRecorder.isTypeSupported(type)) || '';
+  const recorder = new MediaRecorder(stream, mime
+    ? { mimeType: mime, videoBitsPerSecond: 4000000 } : undefined);
+  const chunks = [];
+  const stopped = new Promise((resolve, reject) => {
+    recorder.ondataavailable = (event) => {
+      if (event.data && event.data.size) chunks.push(event.data);
+    };
+    recorder.onerror = (event) =>
+      reject(event.error || new Error('Clip recording failed.'));
+    recorder.onstop = () => resolve(new Blob(chunks,
+      { type: mime || recorder.mimeType || 'video/webm' }));
+  });
+  await new Promise((resolve) => {
+    if (Math.abs(editorVideo.currentTime - start) < 0.05) {
+      resolve();
+      return;
+    }
+    editorVideo.addEventListener('seeked', resolve, { once: true });
+    editorVideo.currentTime = start;
+  });
+  await editorVideo.play();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  recorder.start(250);
+  const finish = () => {
+    editorVideo.removeEventListener('timeupdate', check);
+    editorVideo.removeEventListener('ended', finish);
+    editorVideo.pause();
+    if (recorder.state !== 'inactive') recorder.stop();
+  };
+  const check = () => {
+    if (editorVideo.currentTime >= end - 0.04) finish();
+  };
+  editorVideo.addEventListener('timeupdate', check);
+  editorVideo.addEventListener('ended', finish);
+  const blob = await stopped;
+  const type = blob.type || mime || 'video/webm';
+  return { blob, mime: type };
+}
+async function downloadClip() {
+  if (!editorSource) return;
+  setEditorBusy(true, 'Recording clip...');
+  try {
+    const result = await recordClip();
+    const ext = result.mime.includes('mp4') ? 'mp4' : 'webm';
+    const base = (editorSource.title || editorSource.name || 'clip')
+      .replace(/\.[^.]+$/, '');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(result.blob);
+    link.download = base + '-clip.' + ext;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    setEditorBusy(false, 'Clip downloaded: ' + formatBytes(result.blob.size));
+  } catch (error) {
+    setEditorBusy(false, error.message || 'Could not create the clip.');
+  }
+}
+async function publishClip() {
+  if (!editorSource) return;
+  const suggested = (editorSource.title || editorSource.name || 'clip') + ' clip';
+  const title = prompt('Clip title', suggested);
+  if (title === null) return;
+  setEditorBusy(true, 'Recording clip...');
+  try {
+    const result = await recordClip();
+    clipStatus.textContent = 'Uploading clip...';
+    const res = await fetch('/api/clips?title=' + encodeURIComponent(title) +
+      '&source=' + encodeURIComponent(editorSource.key), {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'content-type': result.mime }, body: result.blob
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Upload failed');
+    await copy(data.url);
+    showToast('Clip published');
+    closeEditor();
+    await load();
+  } catch (error) {
+    setEditorBusy(false, error.message || 'Could not publish the clip.');
+  }
+}
+$('setIn').addEventListener('click', () => {
+  clipIn.value = String(Math.round(editorVideo.currentTime * 10) / 10);
+});
+$('setOut').addEventListener('click', () => {
+  clipOut.value = String(Math.round(editorVideo.currentTime * 10) / 10);
+});
+$('downloadClip').addEventListener('click', downloadClip);
+$('publishClip').addEventListener('click', publishClip);
+$('closeEditor').addEventListener('click', closeEditor);
+editorModal.addEventListener('click', (event) => {
+  if (event.target === editorModal) closeEditor();
+});
 $('tabs').addEventListener('click', (event) => {
   const button = event.target.closest('button[data-filter]');
   if (!button) return;

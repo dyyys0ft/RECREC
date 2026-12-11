@@ -17,6 +17,9 @@ links through the Worker, so **Disable** and **Delete** really block the link
 - `/stream/<key>` - raw MP4 with Range support.
 - `/transcript/<key>` - the transcript JSON uploaded by RECREC next to the
   video (`<key>.json`), with segments and word timestamps.
+- `POST /api/clips` - authenticated clip upload from the admin editor; stores
+  the clip in R2 and creates a new video with its own share link. Accepts
+  `video/mp4` or `video/webm`.
 - State is stored in `_admin/state.json` inside the same bucket (small JSON
   with status and share counters; no secrets).
 - Auth is stored in `_admin/auth.json`: a salted SHA-256 hash of the admin
@@ -72,6 +75,9 @@ generates Worker links for old objects too.
 
 - **All / Active / Shared / Disabled / Deleted** tabs, search, storage counter.
 - **Play** opens the watch page in a new tab (active videos only).
+- **Edit** opens a trim editor: set In/Out, download a clip, or publish it as a
+  new video with a new share link. Clips are recorded in the browser and can be
+  MP4 or WebM; they start with no transcript.
 - **Share** copies the Worker link and increments the share counter/date.
 - **Copy link** copies without changing the counter.
 - **Disable** makes the link return 410 until re-enabled; the file stays in R2.

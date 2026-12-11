@@ -117,6 +117,7 @@ namespace recrec
 
         winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_cloudEnabledBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_cloudCopyBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_webOptimizeBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_cloudStatusText{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Button m_cloudCopyButton{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Button m_adminPanelButton{ nullptr };

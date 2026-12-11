@@ -40,6 +40,7 @@ set(RECREC_SOURCES
     src/app/Settings.cpp
     src/app/AdminAuth.cpp
     src/app/CloudflareSetup.cpp
+    src/app/VideoTools.cpp
     src/app/Transcriber.cpp
     src/app/Localization.cpp
     src/app/HardwareInfo.cpp
