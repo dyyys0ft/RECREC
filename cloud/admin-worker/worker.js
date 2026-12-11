@@ -1217,7 +1217,15 @@ table{width:100%;border-collapse:collapse;min-width:920px}
 th,td{text-align:left;padding:12px 14px;border-bottom:1px solid #242429;vertical-align:middle}
 tr:last-child td{border-bottom:0}
 th{font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:#82828a;font-weight:600;background:#1b1b1e}
-td.name{max-width:330px}
+td.name{max-width:380px}
+td.name .nameRow{display:flex;gap:10px;align-items:center;min-width:0}
+td.name .nameText{min-width:0;flex:1}
+td.name .thumb{width:88px;height:50px;flex:none;padding:0;border-radius:8px;border:1px solid #2f2f36;background:#0b0b0d center/cover no-repeat;position:relative;cursor:pointer;overflow:hidden}
+td.name .thumb::after{content:"▶";position:absolute;inset:0;display:grid;place-items:center;color:rgba(255,255,255,.85);font-size:14px;background:rgba(0,0,0,.12)}
+td.name .thumb.loaded::after{opacity:0}
+td.name .thumb:hover{border-color:#22c55e}
+td.name .thumb.placeholder{background:#141416;border-style:dashed;cursor:default}
+td.name .thumb.placeholder::after{content:"—";color:#55555f;background:none}
 td.name .file{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 td.name .key{font-size:11px;color:#6f6f78;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .badge{display:inline-block;padding:3px 9px;border-radius:999px;font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}
@@ -1340,9 +1348,9 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
     </div>
     <div class="row">
       <label>In (s) <input id="clipIn" type="number" min="0" step="0.1" value="0"></label>
-      <button id="setIn" type="button">Set from playhead</button>
+      <button id="setIn" type="button">Set In from playhead</button>
       <label>Out (s) <input id="clipOut" type="number" min="0" step="0.1" value="0"></label>
-      <button id="setOut" type="button">Set from playhead</button>
+      <button id="setOut" type="button">Set Out from playhead</button>
       <span id="clipInfo" class="shared"></span>
     </div>
     <div class="row">
@@ -1470,6 +1478,116 @@ function badge(status) {
   span.textContent = status;
   return span;
 }
+
+// Small frame previews in the first column. They are generated in the browser
+// from the same /stream/ URL, three at a time, and cached for the session.
+const thumbCache = new Map();
+let thumbObserver = null;
+const thumbQueue = [];
+let thumbsRunning = 0;
+const THUMB_LIMIT = 3;
+
+function applyThumbnail(element, key) {
+  const url = thumbCache.get(key);
+  if (!url) return false;
+  element.style.backgroundImage = 'url("' + url + '")';
+  element.classList.add('loaded');
+  return true;
+}
+
+function setupThumbnails() {
+  const thumbs = document.querySelectorAll('.thumb[data-thumb-key]');
+  if (thumbObserver) thumbObserver.disconnect();
+  if (!('IntersectionObserver' in window)) {
+    thumbs.forEach((thumb) => queueThumbnail(thumb));
+    return;
+  }
+  if (!thumbObserver) {
+    thumbObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        thumbObserver.unobserve(entry.target);
+        queueThumbnail(entry.target);
+      }
+    }, { rootMargin: '180px' });
+  }
+  for (const thumb of thumbs) {
+    if (thumb.dataset.queued || thumb.classList.contains('loaded')) continue;
+    if (applyThumbnail(thumb, thumb.dataset.thumbKey)) continue;
+    thumb.dataset.queued = '1';
+    thumbObserver.observe(thumb);
+  }
+}
+
+function queueThumbnail(thumb) {
+  const key = thumb.dataset.thumbKey;
+  if (!key || !thumb.isConnected) return;
+  if (applyThumbnail(thumb, key)) return;
+  thumbQueue.push({ key, thumb });
+  pumpThumbnails();
+}
+
+function pumpThumbnails() {
+  while (thumbsRunning < THUMB_LIMIT && thumbQueue.length) {
+    const job = thumbQueue.shift();
+    if (!job.thumb.isConnected) continue;
+    thumbsRunning += 1;
+    captureThumbnail(job.key, job.thumb).finally(() => {
+      thumbsRunning -= 1;
+      pumpThumbnails();
+    });
+  }
+}
+
+function captureThumbnail(key, thumb) {
+  return new Promise((resolve) => {
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      video.removeAttribute('src');
+      video.load();
+      if (!ok) thumb.classList.add('failed');
+      resolve();
+    };
+    const capture = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = 176;
+        canvas.height = 99;
+        const context = canvas.getContext('2d');
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const url = canvas.toDataURL('image/jpeg', 0.72);
+        thumbCache.set(key, url);
+        thumb.style.backgroundImage = 'url("' + url + '")';
+        thumb.classList.add('loaded');
+        finish(true);
+      } catch (_) {
+        finish(false);
+      }
+    };
+    video.onloadedmetadata = () => {
+      const duration = Number(video.duration) || 0;
+      const target = Math.min(2, Math.max(0.2, duration * 0.1));
+      video.addEventListener('seeked', capture, { once: true });
+      try {
+        video.currentTime = target;
+      } catch (_) {
+        finish(false);
+        return;
+      }
+      setTimeout(() => { if (!done) capture(); }, 5000);
+    };
+    video.onerror = () => finish(false);
+    video.src = streamUrl(key);
+    video.load();
+  });
+}
+
 function render() {
   const visible = videos.filter(v => {
     if (filter === 'shared') return v.sharedCount > 0 && v.status !== 'deleted';
@@ -1486,11 +1604,28 @@ function render() {
     const tr = document.createElement('tr');
     const nameTd = document.createElement('td');
     nameTd.className = 'name';
+    const nameRow = document.createElement('div');
+    nameRow.className = 'nameRow';
+    const thumb = document.createElement('button');
+    thumb.type = 'button';
+    thumb.className = 'thumb';
+    if (v.status === 'active') {
+      thumb.dataset.thumbKey = v.key;
+      thumb.title = 'Preview video';
+      thumb.setAttribute('aria-label', 'Preview ' + (v.title || v.name));
+      thumb.onclick = () => openPreview(v);
+    } else {
+      thumb.classList.add('placeholder');
+      thumb.disabled = true;
+      thumb.title = v.status;
+    }
+    const nameText = document.createElement('div');
+    nameText.className = 'nameText';
     const file = document.createElement('div'); file.className = 'file'; file.textContent = v.title || v.name;
     const key = document.createElement('div'); key.className = 'key'; key.textContent = v.key;
-    nameTd.append(file, key);
+    nameText.append(file, key);
     const quality = qualityText(v);
-    if (quality || v.webOptimized) {
+    if (quality || v.webOptimized || v.manual) {
       const qualityRow = document.createElement('div');
       qualityRow.className = 'quality';
       let qualityLine = quality +
@@ -1498,8 +1633,10 @@ function render() {
       if (v.manual)
         qualityLine += (qualityLine ? ' · ' : '') + 'Manual';
       qualityRow.textContent = qualityLine;
-      nameTd.append(qualityRow);
+      nameText.append(qualityRow);
     }
+    nameRow.append(thumb, nameText);
+    nameTd.append(nameRow);
     const dateTd = document.createElement('td'); dateTd.textContent = formatDate(v.uploaded);
     const sizeTd = document.createElement('td'); sizeTd.textContent = formatBytes(v.size);
     const viewsTd = document.createElement('td'); viewsTd.textContent = String(v.views || 0);
@@ -1543,6 +1680,7 @@ function render() {
     tr.append(nameTd, dateTd, sizeTd, viewsTd, statusTd, sharedTd, actionsTd);
     rows.append(tr);
   }
+  setupThumbnails();
   $('empty').hidden = visible.length !== 0;
   $('statTotal').textContent = videos.length;
   $('statViews').textContent = videos.reduce((s, v) => s + (v.views || 0), 0);

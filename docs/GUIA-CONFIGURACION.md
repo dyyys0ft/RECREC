@@ -101,17 +101,18 @@ pulsas **Open admin panel**. También puedes rotarla con **New password**.
 
 ![Panel de administración](screenshots/recrec-admin.png)
 
-Cada vídeo activo tiene un botón **Preview** que abre el reproductor dentro del
-panel, con la calidad del archivo y los botones **Open watch page**, **Copy
-link** y **Close**. No hace falta abrir el visor público para comprobar un vídeo.
+Cada vídeo activo muestra una miniatura del primer fotograma y un botón
+**Preview** que abre el reproductor dentro del panel, con la calidad del archivo
+y los botones **Open watch page**, **Copy link** y **Close**. No hace falta abrir
+el visor público para comprobar un vídeo.
 
 ![Vista previa del vídeo dentro del panel](screenshots/recrec-admin-preview.png)
 
 También tiene un botón **Edit**. Abre un editor con el reproductor y
 una barra con dos tiradores, **In** y **Out**: arrástralos (o toca la barra) y
 el vídeo salta a ese punto para previsualizar el corte. Los campos numéricos
-muestran el tiempo exacto y los botones **Set from playhead** fijan cada punto
-en la posición actual. Desde ahí:
+muestran el tiempo exacto y los botones **Set In from playhead** y **Set Out
+from playhead** fijan el punto correspondiente en la posición actual. Desde ahí:
 
 - **Download clip** graba el fragmento en el navegador y lo descarga.
 - **Publish clip** lo sube a R2 como un vídeo nuevo, con su propio enlace para

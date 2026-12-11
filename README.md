@@ -123,9 +123,9 @@ lists every upload with its date and size, share counters, and the disabled
 and deleted videos. It also serves the links, so disabling or deleting a video
 really blocks it. A storage bar at the top compares the used space with the
 10 GB included in the R2 Free plan (extra storage at $0.015/GB-month). Each
-active video has a **Preview** button that opens an in-panel player with its
-quality metadata; **Open watch page** inside the preview opens the public page
-in a new tab. Each active video also has an **Edit** button: drag the In/Out
+active video has a small frame thumbnail and a **Preview** button that open an
+in-panel player with its quality metadata; **Open watch page** inside the
+preview opens the public page in a new tab. Each active video also has an **Edit** button: drag the In/Out
 handles (or tap the
 timeline) to preview the cut live, download a small clip, or publish it as a new
 video with its own share link. Clips are recorded in the browser and show
