@@ -120,6 +120,8 @@ check("admin has swipe cut selector", adminHtml.includes('id="cutBar"') &&
   adminHtml.includes('id="cutInThumb"') && adminHtml.includes("qualityText"));
 check("admin has preview and manual upload", adminHtml.includes('id="previewModal"') &&
   adminHtml.includes("function openPreview") && adminHtml.includes('id="uploadModal"'));
+check("admin has a duration column", adminHtml.includes("<th>Duration</th>") &&
+  adminHtml.includes("durationTd") && adminHtml.includes("v.durationMs > 0"));
 
 res = await call("/" + key);
 let html = await res.text();

@@ -1235,6 +1235,7 @@ td.name .key{font-size:11px;color:#6f6f78;overflow:hidden;text-overflow:ellipsis
 .badge.missing{background:#2a2a30;color:#a8a8b0}
 .shared{color:#8a8a92;font-size:12px}
 td.name .quality{font-size:10.5px;color:#7d7d86;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+td.duration{color:#b8b8c0;font-variant-numeric:tabular-nums;white-space:nowrap}
 .actions{display:flex;gap:6px;flex-wrap:wrap}
 .actions button,.actions a.play{border:1px solid #3a3a42;background:#232327;color:#e8e8ee;border-radius:8px;padding:6px 9px;font:500 11.5px inherit;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center}
 .actions button:hover,.actions a.play:hover{border-color:#5a5a64}
@@ -1325,7 +1326,7 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
   </div>
   <div class="tableWrap">
     <table><thead><tr>
-      <th>Video</th><th>Uploaded</th><th>Size</th><th>Views</th><th>Status</th><th>Shared</th><th>Actions</th>
+      <th>Video</th><th>Uploaded</th><th>Duration</th><th>Size</th><th>Views</th><th>Status</th><th>Shared</th><th>Actions</th>
     </tr></thead><tbody id="rows"></tbody></table>
     <div class="empty" id="empty" hidden>No videos in this view.</div>
   </div>
@@ -1638,6 +1639,10 @@ function render() {
     nameRow.append(thumb, nameText);
     nameTd.append(nameRow);
     const dateTd = document.createElement('td'); dateTd.textContent = formatDate(v.uploaded);
+    const durationTd = document.createElement('td');
+    durationTd.className = 'duration';
+    durationTd.textContent = v.durationMs > 0
+      ? formatClock(v.durationMs / 1000) : '—';
     const sizeTd = document.createElement('td'); sizeTd.textContent = formatBytes(v.size);
     const viewsTd = document.createElement('td'); viewsTd.textContent = String(v.views || 0);
     const statusTd = document.createElement('td'); statusTd.append(badge(v.status));
@@ -1677,7 +1682,7 @@ function render() {
       actions.append(share, copyBtn, disable, del);
     }
     actionsTd.append(actions);
-    tr.append(nameTd, dateTd, sizeTd, viewsTd, statusTd, sharedTd, actionsTd);
+    tr.append(nameTd, dateTd, durationTd, sizeTd, viewsTd, statusTd, sharedTd, actionsTd);
     rows.append(tr);
   }
   setupThumbnails();
@@ -2105,8 +2110,11 @@ function openPreview(v) {
   previewSource = v;
   previewTitle.textContent = 'Preview · ' + (v.title || v.name);
   const quality = qualityText(v);
+  const duration = v.durationMs > 0
+    ? formatClock(v.durationMs / 1000) : '';
   previewMeta.textContent = [
     quality,
+    duration,
     formatBytes(v.size),
     formatDate(v.uploaded)
   ].filter(Boolean).join(' · ');

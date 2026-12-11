@@ -119,7 +119,7 @@ two pending videos upload, a forced failure creates a recovery task, and a retry
 after the server recovers uploads the third file.
 
 An optional password-protected **admin panel** (Cloudflare Worker or Pages)
-lists every upload with its date and size, share counters, and the disabled
+lists every upload with its date, duration and size, share counters, and the disabled
 and deleted videos. It also serves the links, so disabling or deleting a video
 really blocks it. A storage bar at the top compares the used space with the
 10 GB included in the R2 Free plan (extra storage at $0.015/GB-month). Each

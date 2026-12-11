@@ -123,8 +123,8 @@ from playhead** fijan el punto correspondiente en la posición actual. Desde ah�
 
 La grabación del clip es en tiempo real: un clip de 20 s tarda ~20 s.
 
-El panel y el visor muestran la calidad del archivo (resolución, FPS, bitrate y
-códecs). En los vídeos optimizados para web verás una etiqueta **Web** y el
+El panel muestra la duración y la calidad del archivo (resolución, FPS,
+bitrate y códecs); el visor muestra la calidad. En los vídeos optimizados para web verás una etiqueta **Web** y el
 tamaño del original.
 
 ![Editor In/Out con vista previa](screenshots/recrec-editor.png)
