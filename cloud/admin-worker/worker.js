@@ -150,6 +150,30 @@ async function saveState(env, state) {
   });
 }
 
+async function loadMeta(env, key) {
+  const object = await env.BUCKET.get(key + ".meta.json");
+  if (!object) return null;
+  try {
+    const parsed = JSON.parse(await object.text());
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function applyMeta(record, meta) {
+  record.width = Number(meta.width) || 0;
+  record.height = Number(meta.height) || 0;
+  record.fps = Number(meta.fps) || 0;
+  record.durationMs = Number(meta.durationMs) || 0;
+  record.bitrate = Number(meta.bitrate) || 0;
+  record.videoCodec = String(meta.videoCodec || "").slice(0, 24);
+  record.audioCodec = String(meta.audioCodec || "").slice(0, 24);
+  record.webOptimized = !!meta.webOptimized;
+  record.originalSize = Number(meta.originalSize) || 0;
+  return record;
+}
+
 function videoUrl(origin, key) {
   return origin.replace(/\/$/, "") + "/" + key.split("/").map(encodeURIComponent).join("/");
 }
@@ -168,9 +192,9 @@ async function reconcile(env, state) {
     for (const object of page.objects) {
       if (!isVideoKey(object.key))
         continue;
-      const existing = state.videos[object.key];
+      let existing = state.videos[object.key];
       if (!existing) {
-        state.videos[object.key] = {
+        existing = state.videos[object.key] = {
           uploaded: object.uploaded.toISOString(),
           size: object.size,
           status: "active",
@@ -182,6 +206,13 @@ async function reconcile(env, state) {
         if (existing.size !== object.size) { existing.size = object.size; changed = true; }
         if (!existing.uploaded) { existing.uploaded = object.uploaded.toISOString(); changed = true; }
         if (existing.status === "missing") { existing.status = "active"; changed = true; }
+      }
+      if (!existing.width || !existing.durationMs) {
+        const meta = await loadMeta(env, object.key);
+        if (meta) {
+          applyMeta(existing, meta);
+          changed = true;
+        }
       }
     }
     cursor = page.truncated ? page.cursor : undefined;
@@ -212,6 +243,15 @@ function publicList(origin, state, quotaBytes) {
       views: value.views || 0,
       deletedAt: value.deletedAt || null,
       clip: !!value.clip,
+      width: value.width || 0,
+      height: value.height || 0,
+      fps: value.fps || 0,
+      durationMs: value.durationMs || 0,
+      bitrate: value.bitrate || 0,
+      videoCodec: value.videoCodec || "",
+      audioCodec: value.audioCodec || "",
+      webOptimized: !!value.webOptimized,
+      originalSize: value.originalSize || 0,
       url: videoUrl(origin, key),
     }))
     .sort((a, b) => String(b.uploaded).localeCompare(String(a.uploaded)));
@@ -302,7 +342,14 @@ async function handleApi(request, env) {
       httpMetadata: { contentType, cacheControl: "no-store" },
     });
     const state = await loadState(env);
-    state.videos[key] = {
+    const numberParam = (name) => {
+      const value = Number(url.searchParams.get(name));
+      return Number.isFinite(value) && value > 0 ? value : 0;
+    };
+    const clipWidth = Math.round(numberParam("width"));
+    const clipHeight = Math.round(numberParam("height"));
+    const clipDurationMs = Math.round(numberParam("durationMs"));
+    const record = {
       uploaded: now.toISOString(),
       size: object.size,
       status: "active",
@@ -312,6 +359,21 @@ async function handleApi(request, env) {
       title,
       clip: true,
     };
+    if (clipWidth && clipHeight) {
+      record.width = clipWidth;
+      record.height = clipHeight;
+    }
+    if (clipDurationMs) {
+      record.durationMs = clipDurationMs;
+      record.bitrate = object.size * 8 / (clipDurationMs / 1000);
+    }
+    const clipFps = numberParam("fps");
+    if (clipFps) record.fps = clipFps;
+    const clipVideoCodec = String(url.searchParams.get("vcodec") || "").slice(0, 24);
+    const clipAudioCodec = String(url.searchParams.get("acodec") || "").slice(0, 24);
+    if (clipVideoCodec) record.videoCodec = clipVideoCodec;
+    if (clipAudioCodec) record.audioCodec = clipAudioCodec;
+    state.videos[key] = record;
     await saveState(env, state);
     return json({ ok: true, key, url: videoUrl(url.origin, key),
       size: object.size });
@@ -356,7 +418,10 @@ async function handleApi(request, env) {
       return json({ ok: true, status: record.status });
     }
     if (action === "delete") {
-      await env.BUCKET.delete(key);
+      await Promise.all([
+        env.BUCKET.delete(key),
+        env.BUCKET.delete(key + ".meta.json"),
+      ]);
       record.status = "deleted";
       record.deletedAt = new Date().toISOString();
       await saveState(env, state);
@@ -407,6 +472,10 @@ async function serveWatch(request, env, url) {
   record.size = object.size;
   if (!record.uploaded)
     record.uploaded = object.uploaded.toISOString();
+  if (!record.width) {
+    const meta = await loadMeta(env, key);
+    if (meta) applyMeta(record, meta);
+  }
 
   if (request.method === "GET") {
     record.views = (record.views || 0) + 1;
@@ -473,6 +542,43 @@ function formatBytes(bytes) {
   return (value / Math.pow(1024, index)).toFixed(index ? 2 : 0) + " " + units[index];
 }
 
+function formatBitrate(bitsPerSecond) {
+  const value = Number(bitsPerSecond) || 0;
+  if (value <= 0) return "";
+  if (value >= 1000000) return (value / 1000000).toFixed(2) + " Mbps";
+  return Math.round(value / 1000) + " kbps";
+}
+
+function formatFps(value) {
+  const fps = Number(value) || 0;
+  if (fps <= 0) return "";
+  return (fps % 1 === 0 ? Math.round(fps) : fps.toFixed(2)) + " fps";
+}
+
+function codecName(value) {
+  const codec = String(value || "").toLowerCase();
+  const names = {
+    h264: "H.264", hevc: "HEVC", h265: "HEVC", vp8: "VP8", vp9: "VP9",
+    av1: "AV1", aac: "AAC", opus: "Opus", mp3: "MP3", vorbis: "Vorbis",
+    pcm_s16le: "PCM",
+  };
+  return names[codec] || (codec ? codec.toUpperCase() : "");
+}
+
+function qualityText(record) {
+  const parts = [];
+  if (record.width && record.height)
+    parts.push(record.width + "×" + record.height);
+  const fps = formatFps(record.fps);
+  if (fps) parts.push(fps);
+  const bitrate = formatBitrate(record.bitrate);
+  if (bitrate) parts.push(bitrate);
+  const video = codecName(record.videoCodec);
+  const audio = codecName(record.audioCodec);
+  if (video) parts.push(audio ? video + "/" + audio : video);
+  return parts.join(" · ");
+}
+
 function formatWatchDate(iso) {
   if (!iso) return "—";
   const date = new Date(iso);
@@ -491,6 +597,19 @@ function watchPage(record, key, origin) {
   const uploaded = formatWatchDate(record.uploaded);
   const size = formatBytes(record.size);
   const viewLabel = views + (views === 1 ? " vista" : " vistas");
+  const quality = qualityText(record);
+  const qualityParts = [];
+  if (quality) qualityParts.push("<span>" + quality + "</span>");
+  if (record.webOptimized) {
+    qualityParts.push('<span class="webTag">Web</span>');
+    const originalSize = Number(record.originalSize) || 0;
+    if (originalSize > (Number(record.size) || 0))
+      qualityParts.push("<span>original " + formatBytes(originalSize) + "</span>");
+  }
+  const qualityLine = qualityParts.length
+    ? '<div class="line quality">' +
+      qualityParts.join('<span class="sep">·</span>') + "</div>"
+    : "";
 
   return `<!doctype html>
 <html lang="es"><head><meta charset="utf-8">
@@ -527,6 +646,9 @@ h1{font-size:17px;margin:0 0 4px;overflow-wrap:anywhere;font-weight:600}
 .copyTitle:hover{border-color:#55555f}
 .meta .line{display:flex;gap:8px;flex-wrap:wrap;color:#8a8a92;font-size:12px}
 .meta .line span.sep{opacity:.5}
+.meta .line.quality{margin-top:5px;color:#77777f;font-size:11.5px}
+.meta .webTag{background:#12351f;color:#6ee7a0;border-radius:999px;padding:1px 7px;
+  font-size:9.5px;letter-spacing:.08em;text-transform:uppercase}
 .meta p{margin:8px 0 0;color:#8a8a92;font-size:12px}
 .transcript{background:#17171a;border:1px solid #27272c;border-radius:16px;
   position:sticky;top:78px;max-height:calc(100vh - 98px);display:flex;flex-direction:column;overflow:hidden}
@@ -574,6 +696,7 @@ footer{text-align:center;color:#5f5f68;font-size:11px;margin-top:24px}
           <button class="copyTitle" id="copyTitle" type="button">Copiar enlace</button></div>
         <div class="line"><span>${viewLabel}</span><span class="sep">·</span>
           <span>${uploaded}</span><span class="sep">·</span><span>${size}</span></div>
+        ${qualityLine}
         <p>Grabado con <strong>recrec</strong>.</p>
       </div>
     </section>
@@ -1027,6 +1150,7 @@ td.name .key{font-size:11px;color:#6f6f78;overflow:hidden;text-overflow:ellipsis
 .badge.deleted{background:#3a1618;color:#f87171}
 .badge.missing{background:#2a2a30;color:#a8a8b0}
 .shared{color:#8a8a92;font-size:12px}
+td.name .quality{font-size:10.5px;color:#7d7d86;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
 .actions{display:flex;gap:6px;flex-wrap:wrap}
 .actions button,.actions a.play{border:1px solid #3a3a42;background:#232327;color:#e8e8ee;border-radius:8px;padding:6px 9px;font:500 11.5px inherit;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center}
 .actions button:hover,.actions a.play:hover{border-color:#5a5a64}
@@ -1052,6 +1176,18 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
 .editor button:disabled{opacity:.45;cursor:default}
 .editor .hint{color:#82828a;font-size:11.5px;margin:10px 0 0}
 .editor .status{color:#6ee7a0;font-size:12px;min-height:18px;margin:8px 0 0}
+.editor .cut{position:relative;height:44px;margin:16px 2px 0;touch-action:none;user-select:none;cursor:pointer}
+.editor .cut::before{content:"";position:absolute;left:0;right:0;top:18px;height:8px;border-radius:999px;background:#26262b}
+.editor .cut-fill{position:absolute;top:18px;height:8px;border-radius:999px;background:linear-gradient(90deg,#1f9d4d,#3ddc74);pointer-events:none}
+.editor .cut-head{position:absolute;top:12px;width:2px;height:20px;background:#f5f5f7;opacity:.65;border-radius:2px;pointer-events:none;transform:translateX(-1px)}
+.editor .cut-thumb{position:absolute;top:9px;width:16px;height:26px;margin-left:-8px;padding:0;border-radius:6px;border:1px solid #0b3d20;background:#22c55e;cursor:ew-resize;box-shadow:0 2px 6px rgba(0,0,0,.5);z-index:2}
+.editor .cut-thumb::after{content:"";position:absolute;left:6px;top:7px;bottom:7px;border-left:1px solid rgba(8,19,12,.55);border-right:1px solid rgba(8,19,12,.55);opacity:.8}
+.editor .cut-thumb.out{background:#f5f5f7;border-color:#c9c9d2}
+.editor .cut-thumb.out::after{border-color:rgba(30,30,36,.35)}
+.editor .cut-thumb:focus-visible{outline:2px solid #6ee7a0;outline-offset:2px}
+.editor .cut.disabled{opacity:.55;pointer-events:none}
+.editor .cut-times{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px;color:#82828a;font-size:11px;font-variant-numeric:tabular-nums}
+.editor .cut-times b{color:#e8e8ee;font-weight:600}
 @media(max-width:640px){main{padding:16px} input.search{width:100%;margin-left:0}}
 </style></head><body>
 <header>
@@ -1101,10 +1237,21 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
   <div class="editor">
     <h2 id="editorTitle">Edit clip</h2>
     <video id="editorVideo" controls playsinline preload="metadata"></video>
+    <div class="cut" id="cutBar" title="Drag a handle or tap the timeline to preview">
+      <div class="cut-fill" id="cutFill"></div>
+      <div class="cut-head" id="cutHead"></div>
+      <button class="cut-thumb in" id="cutInThumb" type="button" aria-label="In point" aria-valuemin="0" aria-valuenow="0"></button>
+      <button class="cut-thumb out" id="cutOutThumb" type="button" aria-label="Out point" aria-valuemin="0" aria-valuenow="0"></button>
+    </div>
+    <div class="cut-times">
+      <span>In <b id="cutInLabel">0:00.0</b></span>
+      <b id="cutDurationLabel">0.0 s</b>
+      <span>Out <b id="cutOutLabel">0:00.0</b></span>
+    </div>
     <div class="row">
-      <label>In <input id="clipIn" type="number" min="0" step="0.1" value="0"></label>
+      <label>In (s) <input id="clipIn" type="number" min="0" step="0.1" value="0"></label>
       <button id="setIn" type="button">Set from playhead</button>
-      <label>Out <input id="clipOut" type="number" min="0" step="0.1" value="0"></label>
+      <label>Out (s) <input id="clipOut" type="number" min="0" step="0.1" value="0"></label>
       <button id="setOut" type="button">Set from playhead</button>
       <span id="clipInfo" class="shared"></span>
     </div>
@@ -1114,7 +1261,7 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
       <button id="closeEditor" type="button">Close</button>
     </div>
     <p class="status" id="clipStatus"></p>
-    <p class="hint">The clip is recorded in real time from the player. Publish it to get a new share link; download it to keep a local file.</p>
+    <p class="hint">Drag the green In and white Out handles, or tap the timeline, to preview the cut. Clips are recorded in real time from the player: publish one to get a share link, or download a local file.</p>
   </div>
 </div>
 <div class="toast" id="toast"></div>
@@ -1137,6 +1284,46 @@ function formatDate(value) {
   if (!value) return '—';
   const date = new Date(value);
   return isNaN(date) ? '—' : date.toLocaleString();
+}
+function formatBitrate(bits) {
+  if (!bits) return '';
+  return bits >= 1000000 ? (bits / 1000000).toFixed(2) + ' Mbps'
+    : Math.round(bits / 1000) + ' kbps';
+}
+function formatFps(value) {
+  const fps = Number(value) || 0;
+  if (fps <= 0) return '';
+  return (fps % 1 === 0 ? Math.round(fps) : fps.toFixed(2)) + ' fps';
+}
+function codecName(value) {
+  const codec = String(value || '').toLowerCase();
+  const names = {
+    h264: 'H.264', hevc: 'HEVC', h265: 'HEVC', vp8: 'VP8', vp9: 'VP9',
+    av1: 'AV1', aac: 'AAC', opus: 'Opus', mp3: 'MP3', vorbis: 'Vorbis',
+    pcm_s16le: 'PCM'
+  };
+  return names[codec] || (codec ? codec.toUpperCase() : '');
+}
+function qualityText(v) {
+  const parts = [];
+  if (v.width && v.height) parts.push(v.width + '×' + v.height);
+  const fps = formatFps(v.fps);
+  if (fps) parts.push(fps);
+  const bitrate = formatBitrate(v.bitrate);
+  if (bitrate) parts.push(bitrate);
+  const video = codecName(v.videoCodec);
+  const audio = codecName(v.audioCodec);
+  if (video) parts.push(audio ? video + '/' + audio : video);
+  return parts.join(' · ');
+}
+function codecNames(mime) {
+  const value = String(mime || '').toLowerCase();
+  return {
+    video: value.includes('avc1') || value.includes('mp4') ? 'h264'
+      : value.includes('vp9') ? 'vp9' : value.includes('vp8') ? 'vp8' : '',
+    audio: value.includes('mp4a') || value.includes('mp4') ? 'aac'
+      : value.includes('opus') ? 'opus' : ''
+  };
 }
 function showToast(text) {
   toast.textContent = text;
@@ -1172,6 +1359,14 @@ function render() {
     const file = document.createElement('div'); file.className = 'file'; file.textContent = v.title || v.name;
     const key = document.createElement('div'); key.className = 'key'; key.textContent = v.key;
     nameTd.append(file, key);
+    const quality = qualityText(v);
+    if (quality || v.webOptimized) {
+      const qualityRow = document.createElement('div');
+      qualityRow.className = 'quality';
+      qualityRow.textContent = quality +
+        (v.webOptimized ? (quality ? ' · ' : '') + 'Web' : '');
+      nameTd.append(qualityRow);
+    }
     const dateTd = document.createElement('td'); dateTd.textContent = formatDate(v.uploaded);
     const sizeTd = document.createElement('td'); sizeTd.textContent = formatBytes(v.size);
     const viewsTd = document.createElement('td'); viewsTd.textContent = String(v.views || 0);
@@ -1266,8 +1461,21 @@ const clipIn = $('clipIn');
 const clipOut = $('clipOut');
 const clipInfo = $('clipInfo');
 const clipStatus = $('clipStatus');
+const cutBar = $('cutBar');
+const cutFill = $('cutFill');
+const cutHead = $('cutHead');
+const cutInThumb = $('cutInThumb');
+const cutOutThumb = $('cutOutThumb');
+const cutInLabel = $('cutInLabel');
+const cutOutLabel = $('cutOutLabel');
+const cutDurationLabel = $('cutDurationLabel');
 let editorSource = null;
+let editorDuration = 0;
 let editorBusy = false;
+let cutDrag = null;
+let previewFrame = 0;
+let previewTarget = null;
+const MIN_CLIP = 0.2;
 
 function streamUrl(key) {
   return '/stream/' + key.split('/').map(encodeURIComponent).join('/');
@@ -1280,12 +1488,93 @@ function formatClock(seconds) {
   return (h ? h + ':' : '') + String(m).padStart(2, '0') + ':' +
     String(s).padStart(2, '0');
 }
+function formatClockPrecise(seconds) {
+  const value = Math.max(0, Number(seconds) || 0);
+  const h = Math.floor(value / 3600);
+  const m = Math.floor((value % 3600) / 60);
+  const s = value - h * 3600 - m * 60;
+  const rest = s.toFixed(1).padStart(4, '0');
+  return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) +
+    ':' + rest;
+}
+function clampNumber(value, low, high) {
+  return Math.max(low, Math.min(high, value));
+}
+function updatePlayhead() {
+  if (!editorDuration) { cutHead.style.left = '0%'; return; }
+  const percent = clampNumber(editorVideo.currentTime / editorDuration, 0, 1);
+  cutHead.style.left = (percent * 100) + '%';
+}
+function previewAt(seconds) {
+  previewTarget = seconds;
+  if (previewFrame) return;
+  previewFrame = requestAnimationFrame(() => {
+    previewFrame = 0;
+    const target = previewTarget;
+    previewTarget = null;
+    if (!editorSource || !Number.isFinite(target)) return;
+    try {
+      editorVideo.pause();
+      editorVideo.currentTime = Math.max(0, Math.min(target,
+        Math.max(0, (editorVideo.duration || 0) - 0.05)));
+    } catch (_) { }
+    updatePlayhead();
+  });
+}
+function syncCutUi() {
+  if (!editorDuration) {
+    cutFill.style.width = '0%';
+    cutInThumb.style.left = '0%';
+    cutOutThumb.style.left = '0%';
+    return;
+  }
+  const start = clampNumber(Number(clipIn.value) || 0, 0, editorDuration);
+  const end = clampNumber(Number(clipOut.value) || 0, 0, editorDuration);
+  const startPercent = (start / editorDuration) * 100;
+  const endPercent = (end / editorDuration) * 100;
+  cutFill.style.left = startPercent + '%';
+  cutFill.style.width = Math.max(0, endPercent - startPercent) + '%';
+  cutInThumb.style.left = startPercent + '%';
+  cutOutThumb.style.left = endPercent + '%';
+  cutInThumb.setAttribute('aria-valuenow', start.toFixed(1));
+  cutOutThumb.setAttribute('aria-valuenow', end.toFixed(1));
+  cutInLabel.textContent = formatClockPrecise(start);
+  cutOutLabel.textContent = formatClockPrecise(end);
+  const length = Math.max(0, end - start);
+  cutDurationLabel.textContent = length >= 60
+    ? formatClock(length) : length.toFixed(1) + ' s';
+  updatePlayhead();
+}
+function moveHandle(handle, seconds, preview) {
+  if (!editorDuration) return;
+  let value = Math.round(clampNumber(seconds, 0, editorDuration) * 10) / 10;
+  if (handle === 'in') {
+    const limit = Math.max(0, (Number(clipOut.value) || 0) - MIN_CLIP);
+    value = Math.min(value, limit);
+    clipIn.value = String(value);
+  } else {
+    const floor = Math.min(editorDuration,
+      (Number(clipIn.value) || 0) + MIN_CLIP);
+    value = Math.max(value, floor);
+    clipOut.value = String(value);
+  }
+  syncCutUi();
+  if (preview) previewAt(value);
+}
+function cutValueFromEvent(event) {
+  const rect = cutBar.getBoundingClientRect();
+  if (!rect.width || !editorDuration) return 0;
+  return clampNumber((event.clientX - rect.left) / rect.width, 0, 1) *
+    editorDuration;
+}
 function setEditorBusy(busy, text) {
   editorBusy = busy;
-  for (const id of ['downloadClip', 'publishClip', 'setIn', 'setOut']) {
-    const button = $(id);
-    if (button) button.disabled = busy;
+  for (const id of ['downloadClip', 'publishClip', 'setIn', 'setOut',
+      'clipIn', 'clipOut']) {
+    const control = $(id);
+    if (control) control.disabled = busy;
   }
+  cutBar.classList.toggle('disabled', busy);
   if (text !== undefined) clipStatus.textContent = text;
 }
 function openEditor(v) {
@@ -1294,8 +1583,18 @@ function openEditor(v) {
   editorVideo.src = streamUrl(v.key);
   editorVideo.load();
   $('editorTitle').textContent = 'Edit clip · ' + (v.title || v.name);
+  editorDuration = 0;
+  cutDrag = null;
   clipIn.value = '0';
   clipOut.value = '0';
+  cutFill.style.left = '0%';
+  cutFill.style.width = '0%';
+  cutHead.style.left = '0%';
+  cutInThumb.style.left = '0%';
+  cutOutThumb.style.left = '0%';
+  cutInLabel.textContent = '0:00.0';
+  cutOutLabel.textContent = '0:00.0';
+  cutDurationLabel.textContent = '0.0 s';
   clipInfo.textContent = 'Loading...';
   clipStatus.textContent = '';
   editorModal.hidden = false;
@@ -1307,16 +1606,25 @@ function closeEditor() {
   editorVideo.load();
   editorModal.hidden = true;
   editorSource = null;
+  editorDuration = 0;
+  cutDrag = null;
   setEditorBusy(false, '');
 }
 editorVideo.addEventListener('loadedmetadata', () => {
   if (!editorSource) return;
+  editorDuration = Number(editorVideo.duration) || 0;
   clipIn.value = '0';
-  clipOut.value = String(Math.max(0, Math.floor(editorVideo.duration * 10) / 10));
-  clipInfo.textContent = 'Duration ' + formatClock(editorVideo.duration) +
+  clipOut.value = String(Math.max(0, Math.floor(editorDuration * 10) / 10));
+  syncCutUi();
+  const quality = qualityText(editorSource);
+  clipInfo.textContent = (quality ? quality + ' · ' : '') +
+    'Duration ' + formatClock(editorDuration) +
     ' · source ' + formatBytes(editorSource.size);
-  setEditorBusy(false, 'Set the in and out points.');
+  setEditorBusy(false, 'Drag the handles to preview the cut.');
 });
+editorVideo.addEventListener('timeupdate', updatePlayhead);
+editorVideo.addEventListener('seeked', updatePlayhead);
+editorVideo.addEventListener('play', updatePlayhead);
 editorVideo.addEventListener('error', () => {
   if (!editorSource) return;
   setEditorBusy(false, 'The video could not be loaded.');
@@ -1372,7 +1680,12 @@ async function recordClip() {
   editorVideo.addEventListener('ended', finish);
   const blob = await stopped;
   const type = blob.type || mime || 'video/webm';
-  return { blob, mime: type };
+  return {
+    blob, mime: type,
+    durationMs: Math.round((end - start) * 1000),
+    width: editorVideo.videoWidth || 0,
+    height: editorVideo.videoHeight || 0
+  };
 }
 async function downloadClip() {
   if (!editorSource) return;
@@ -1401,8 +1714,19 @@ async function publishClip() {
   try {
     const result = await recordClip();
     clipStatus.textContent = 'Uploading clip...';
-    const res = await fetch('/api/clips?title=' + encodeURIComponent(title) +
-      '&source=' + encodeURIComponent(editorSource.key), {
+    const params = new URLSearchParams({
+      title, source: editorSource.key
+    });
+    if (result.width) params.set('width', String(result.width));
+    if (result.height) params.set('height', String(result.height));
+    if (result.durationMs)
+      params.set('durationMs', String(result.durationMs));
+    if (editorSource.fps)
+      params.set('fps', String(editorSource.fps));
+    const codecs = codecNames(result.mime);
+    if (codecs.video) params.set('vcodec', codecs.video);
+    if (codecs.audio) params.set('acodec', codecs.audio);
+    const res = await fetch('/api/clips?' + params.toString(), {
       method: 'POST', credentials: 'same-origin',
       headers: { 'content-type': result.mime }, body: result.blob
     });
@@ -1417,11 +1741,80 @@ async function publishClip() {
   }
 }
 $('setIn').addEventListener('click', () => {
-  clipIn.value = String(Math.round(editorVideo.currentTime * 10) / 10);
+  moveHandle('in', editorVideo.currentTime, true);
 });
 $('setOut').addEventListener('click', () => {
-  clipOut.value = String(Math.round(editorVideo.currentTime * 10) / 10);
+  moveHandle('out', editorVideo.currentTime, true);
 });
+cutBar.addEventListener('pointerdown', (event) => {
+  if (!editorSource || editorBusy || !editorDuration || event.button > 0)
+    return;
+  const thumb = event.target.closest('.cut-thumb');
+  if (thumb) {
+    cutDrag = thumb === cutInThumb ? 'in' : 'out';
+  } else {
+    const value = cutValueFromEvent(event);
+    cutDrag = Math.abs(value - (Number(clipIn.value) || 0)) <=
+      Math.abs(value - (Number(clipOut.value) || 0)) ? 'in' : 'out';
+  }
+  cutBar.setPointerCapture(event.pointerId);
+  moveHandle(cutDrag, cutValueFromEvent(event), true);
+  event.preventDefault();
+});
+cutBar.addEventListener('pointermove', (event) => {
+  if (!cutDrag) return;
+  moveHandle(cutDrag, cutValueFromEvent(event), true);
+});
+function endCutDrag(event) {
+  if (!cutDrag) return;
+  cutDrag = null;
+  try { cutBar.releasePointerCapture(event.pointerId); } catch (_) { }
+}
+cutBar.addEventListener('pointerup', endCutDrag);
+cutBar.addEventListener('pointercancel', endCutDrag);
+cutBar.addEventListener('lostpointercapture', () => { cutDrag = null; });
+for (const thumb of [cutInThumb, cutOutThumb]) {
+  thumb.addEventListener('keydown', (event) => {
+    if (!editorDuration) return;
+    const handle = thumb === cutInThumb ? 'in' : 'out';
+    const current = Number(handle === 'in' ? clipIn.value : clipOut.value) || 0;
+    const step = event.shiftKey ? 1 : 0.1;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
+      moveHandle(handle, current - step, true);
+      event.preventDefault();
+    } else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
+      moveHandle(handle, current + step, true);
+      event.preventDefault();
+    }
+  });
+}
+function normalizeClipField(which) {
+  if (!editorDuration) return;
+  if (which === 'in') {
+    const limit = Math.max(0, (Number(clipOut.value) || 0) - MIN_CLIP);
+    const value = clampNumber(Number(clipIn.value) || 0, 0, limit);
+    clipIn.value = String(Math.round(value * 10) / 10);
+    previewAt(value);
+  } else {
+    const floor = Math.min(editorDuration,
+      (Number(clipIn.value) || 0) + MIN_CLIP);
+    const value = clampNumber(Number(clipOut.value) || 0, floor,
+      editorDuration);
+    clipOut.value = String(Math.round(value * 10) / 10);
+    previewAt(value);
+  }
+  syncCutUi();
+}
+clipIn.addEventListener('input', () => {
+  if (editorDuration && clipIn.value.trim() !== '')
+    previewAt(clampNumber(Number(clipIn.value) || 0, 0, editorDuration));
+});
+clipOut.addEventListener('input', () => {
+  if (editorDuration && clipOut.value.trim() !== '')
+    previewAt(clampNumber(Number(clipOut.value) || 0, 0, editorDuration));
+});
+clipIn.addEventListener('change', () => normalizeClipField('in'));
+clipOut.addEventListener('change', () => normalizeClipField('out'));
 $('downloadClip').addEventListener('click', downloadClip);
 $('publishClip').addEventListener('click', publishClip);
 $('closeEditor').addEventListener('click', closeEditor);

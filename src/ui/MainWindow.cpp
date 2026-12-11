@@ -2782,6 +2782,34 @@ namespace recrec
                 });
             });
 
+            if (result.ok)
+            {
+                std::string metaJson;
+                std::wstring metaError;
+                long long originalSize = 0;
+                if (!webPath.empty())
+                {
+                    std::error_code sizeError;
+                    auto original = std::filesystem::file_size(path,
+                        sizeError);
+                    if (!sizeError)
+                        originalSize = static_cast<long long>(original);
+                }
+                if (ProbeVideo(uploadPath, !webPath.empty(), originalSize,
+                        metaJson, metaError))
+                {
+                    std::wstring metaUploadError;
+                    if (!PutCloudObject(config, result.key + L".meta.json",
+                            metaJson, "application/json", metaUploadError))
+                        Log(L"Cloud: metadata upload failed: " +
+                            metaUploadError);
+                }
+                else
+                {
+                    Log(L"Cloud: metadata probe failed: " + metaError);
+                }
+            }
+
             if (!webPath.empty())
             {
                 std::error_code removeError;

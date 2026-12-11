@@ -26,11 +26,15 @@ New to Cloudflare or Hex? Follow the step-by-step guide with screenshots
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/recrec-admin.png" alt="RECREC video admin panel" width="900">
+  <img src="docs/screenshots/recrec-admin.png" alt="RECREC video admin panel with quality metadata" width="900">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/recrec-watch.png" alt="RECREC shared video watch page" width="900">
+  <img src="docs/screenshots/recrec-editor.png" alt="RECREC clip editor with draggable In/Out handles" width="900">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/recrec-watch.png" alt="RECREC shared video watch page with quality metadata" width="900">
 </p>
 
 ## Stack
@@ -75,6 +79,9 @@ ffmpeg to a web-friendly 720p/~3 Mbps copy before upload, so the viewer starts
 faster; the local original is kept. The CLOUD switch **Optimize uploads for web
 (720p)** is on by default; ffmpeg is external (the app finds it on PATH or in
 the WinGet links folder and falls back to the original when it is missing).
+Every upload is probed with ffprobe and gets a small `.meta.json` sidecar with
+its resolution, FPS, bitrate, codecs and original size. The admin panel and the
+watch page show that quality line and mark the web-optimized copies.
 
 An optional password-protected **admin panel** (Cloudflare Worker or Pages)
 lists every upload with its date and size, share counters, and the disabled
@@ -82,9 +89,10 @@ and deleted videos. It also serves the links, so disabling or deleting a video
 really blocks it. A storage bar at the top compares the used space with the
 10 GB included in the R2 Free plan (extra storage at $0.015/GB-month). Each
 active video has a **Play** button that opens its watch page in a new tab. Each
-active video also has an **Edit** button: set in/out points, download a small
-clip, or publish it as a new video with its own share link. Clips are recorded
-in the browser and show "Clip sin transcripción" until transcribed.
+active video also has an **Edit** button: drag the In/Out handles (or tap the
+timeline) to preview the cut live, download a small clip, or publish it as a new
+video with its own share link. Clips are recorded in the browser and show
+"Clip sin transcripción" until transcribed.
 
 For a new Cloudflare account, **CLOUD -> Create admin site automatically**
 does the whole setup: it creates the R2 bucket, deploys the admin panel to
@@ -101,7 +109,9 @@ Every recording link opens a branded **watch page** (`recrec`) with an HTML5
 player, a seek bar, a view counter and a right-hand transcription panel. The
 transcript groups the text into 5-second blocks (2–3 seconds when the text is
 dense) and shows the timestamp next to each block; click a block to seek,
-search for a word, copy with timestamps or copy the plain text. The admin panel shows the view count for every video. Videos can be renamed from the admin panel; the custom
+search for a word, copy with timestamps or copy the plain text. Under the title
+the watch page shows the resolution, FPS, bitrate and codecs of the file. The
+admin panel shows the view count for every video. Videos can be renamed from the admin panel; the custom
 title is used on the watch page and in the admin list, while the R2 key stays
 underneath.
 

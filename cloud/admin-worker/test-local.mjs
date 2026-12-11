@@ -4,8 +4,29 @@ import { createHash } from "node:crypto";
 class MockR2 {
   constructor() { this.map = new Map(); }
   async put(key, value, opts = {}) {
-    const bytes = typeof value === "string" ? new TextEncoder().encode(value) : (value instanceof Uint8Array ? value : new Uint8Array(value));
-    this.map.set(key, { bytes, uploaded: new Date("2026-12-10T12:00:00Z"), httpMetadata: opts.httpMetadata || {}, httpEtag: '"etag-' + key + '"' });
+    let bytes;
+    if (typeof value === "string") {
+      bytes = new TextEncoder().encode(value);
+    } else if (value instanceof Uint8Array) {
+      bytes = value;
+    } else if (value && typeof value.getReader === "function") {
+      const chunks = [];
+      const reader = value.getReader();
+      for (;;) {
+        const { done, value: chunk } = await reader.read();
+        if (done) break;
+        chunks.push(chunk);
+      }
+      const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+      bytes = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+    } else {
+      bytes = new Uint8Array(value);
+    }
+    const stored = { bytes, uploaded: new Date("2026-12-10T12:00:00Z"), httpMetadata: opts.httpMetadata || {}, httpEtag: '"etag-' + key + '"' };
+    this.map.set(key, stored);
+    return { key, size: bytes.length, uploaded: stored.uploaded, httpMetadata: stored.httpMetadata, httpEtag: stored.httpEtag };
   }
   async get(key, opts = {}) {
     const stored = this.map.get(key);
@@ -61,6 +82,11 @@ async function call(path, options = {}, cookie = null) {
 
 const key = "recrec/2026/12/10/My-Demo-abc123.mp4";
 await bucket.put(key, new Uint8Array(Array.from({ length: 256 }, (_, i) => i)), { httpMetadata: { contentType: "video/mp4" } });
+await bucket.put(key + ".meta.json", JSON.stringify({
+  version: 1, width: 1920, height: 1080, fps: 60, durationMs: 12345,
+  bitrate: 4500000, videoCodec: "h264", audioCodec: "aac",
+  webOptimized: false, originalSize: 0,
+}));
 
 let res = await call("/");
 check("root redirects to admin", res.status === 302 && res.headers.get("location") === "/admin");
@@ -82,10 +108,22 @@ check("title action", res.status === 200 && titleData.title === "My Demo Title")
 res = await call("/api/videos", {}, cookie);
 list = await res.json();
 check("title in list", list.videos[0].title === "My Demo Title");
+check("quality metadata in list", list.videos[0].width === 1920 &&
+  list.videos[0].height === 1080 && list.videos[0].fps === 60 &&
+  list.videos[0].durationMs === 12345 && list.videos[0].bitrate === 4500000 &&
+  list.videos[0].videoCodec === "h264" && list.videos[0].audioCodec === "aac",
+  JSON.stringify(list.videos[0]));
+
+res = await call("/admin", {}, cookie);
+const adminHtml = await res.text();
+check("admin has swipe cut selector", adminHtml.includes('id="cutBar"') &&
+  adminHtml.includes('id="cutInThumb"') && adminHtml.includes("qualityText"));
 
 res = await call("/" + key);
 let html = await res.text();
 check("watch page", res.status === 200 && html.includes("<video") && html.includes("recrec") && html.includes("Transcripción") && html.includes("My Demo Title"), res.status + " " + html.length);
+check("watch quality line", html.includes("1920×1080") && html.includes("60 fps") &&
+  html.includes("4.50 Mbps") && html.includes("H.264/AAC"), html.match(/1920[^<]*/)?.[0] || "missing");
 res = await call("/" + key);
 html = await res.text();
 check("watch page counts views", html.includes("2 vistas"), html.match(/\d+ vistas/)?.[0] || "no views");
@@ -119,6 +157,7 @@ check("enabled watch 200", res.status === 200);
 
 res = await call("/api/videos/action", { method: "POST", body: JSON.stringify({ key, action: "delete" }), headers: { "content-type": "application/json" } }, cookie);
 check("delete action", res.status === 200 && (await res.json()).status === "deleted");
+check("delete removes metadata sidecar", !bucket.map.has(key + ".meta.json"));
 res = await call("/" + key);
 check("deleted watch 410", res.status === 410);
 res = await call("/stream/" + key);
@@ -126,6 +165,22 @@ check("deleted stream 410", res.status === 410);
 res = await call("/api/videos", {}, cookie);
 list = await res.json();
 check("deleted record kept", list.videos.length === 1 && list.videos[0].status === "deleted" && list.stats.deleted === 1 && list.videos[0].views === 3);
+
+res = await call("/api/clips?title=Demo%20Clip&source=" + encodeURIComponent(key) +
+  "&width=1280&height=720&durationMs=5000&fps=30&vcodec=h264&acodec=aac", {
+  method: "POST", headers: { "content-type": "video/mp4", "origin": origin,
+    "content-length": "1024" }, body: new Uint8Array(1024)
+}, cookie);
+const clip = await res.json();
+check("clip upload", res.status === 200 && clip.ok && clip.key.includes("-clip-"), JSON.stringify(clip));
+res = await call("/api/videos", {}, cookie);
+list = await res.json();
+const clipRecord = list.videos.find(v => v.key === clip.key);
+check("clip quality metadata", !!clipRecord && clipRecord.width === 1280 &&
+  clipRecord.height === 720 && clipRecord.durationMs === 5000 &&
+  clipRecord.fps === 30 && Math.round(clipRecord.bitrate) === 1638 &&
+  clipRecord.videoCodec === "h264" && clipRecord.audioCodec === "aac",
+  JSON.stringify(clipRecord));
 
 res = await call("/api/videos");
 check("api requires auth", res.status === 401);

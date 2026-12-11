@@ -3,9 +3,17 @@
 #include "util/Log.h"
 
 #include <windows.h>
+#include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/base.h>
 
+#include <cstdlib>
+#include <cwchar>
 #include <filesystem>
 #include <string>
+
+using namespace winrt::Windows::Data::Json;
 
 namespace recrec
 {
@@ -57,6 +65,72 @@ namespace recrec
             CloseHandle(process.hProcess);
             return true;
         }
+
+        bool RunProcessCapture(std::wstring const& commandLine,
+            std::string& output, DWORD& exitCode)
+        {
+            SECURITY_ATTRIBUTES attributes{};
+            attributes.nLength = sizeof(attributes);
+            attributes.bInheritHandle = TRUE;
+
+            HANDLE readPipe = nullptr;
+            HANDLE writePipe = nullptr;
+            if (!CreatePipe(&readPipe, &writePipe, &attributes, 0) ||
+                !SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0))
+            {
+                if (readPipe)
+                    CloseHandle(readPipe);
+                if (writePipe)
+                    CloseHandle(writePipe);
+                return false;
+            }
+
+            STARTUPINFOW startup{};
+            startup.cb = sizeof(startup);
+            startup.dwFlags = STARTF_USESTDHANDLES;
+            startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+            startup.hStdOutput = writePipe;
+            startup.hStdError = writePipe;
+
+            PROCESS_INFORMATION process{};
+            std::wstring command = commandLine;
+            auto started = CreateProcessW(nullptr, command.data(), nullptr,
+                nullptr, TRUE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+                nullptr, nullptr, &startup, &process);
+            CloseHandle(writePipe);
+            if (!started)
+            {
+                CloseHandle(readPipe);
+                return false;
+            }
+
+            char buffer[4096];
+            for (;;)
+            {
+                DWORD read = 0;
+                if (!ReadFile(readPipe, buffer, sizeof(buffer), &read, nullptr) ||
+                    read == 0)
+                    break;
+                output.append(buffer, read);
+            }
+
+            WaitForSingleObject(process.hProcess, INFINITE);
+            GetExitCodeProcess(process.hProcess, &exitCode);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+            CloseHandle(readPipe);
+            return true;
+        }
+
+        double Rate(std::wstring const& value)
+        {
+            auto slash = value.find(L'/');
+            if (slash == std::wstring::npos)
+                return _wtof(value.c_str());
+            auto numerator = _wtof(value.substr(0, slash).c_str());
+            auto denominator = _wtof(value.substr(slash + 1).c_str());
+            return denominator > 0 ? numerator / denominator : 0;
+        }
     }
 
     std::wstring FindFfmpeg()
@@ -90,6 +164,20 @@ namespace recrec
                 return candidate.wstring();
         }
         return {};
+    }
+
+    std::wstring FindFfprobe()
+    {
+        auto ffmpeg = FindFfmpeg();
+        if (!ffmpeg.empty())
+        {
+            auto candidate = std::filesystem::path(ffmpeg).parent_path() /
+                L"ffprobe.exe";
+            std::error_code error;
+            if (std::filesystem::exists(candidate, error))
+                return candidate.wstring();
+        }
+        return FindOnPath(L"ffprobe.exe");
     }
 
     bool CreateWebVersion(std::wstring const& input,
@@ -133,5 +221,126 @@ namespace recrec
 
         Log(L"Web version: saved " + output);
         return true;
+    }
+
+    bool ProbeVideo(std::wstring const& path, bool webOptimized,
+        long long originalSize, std::string& json, std::wstring& error)
+    {
+        error.clear();
+        json.clear();
+        auto ffprobe = FindFfprobe();
+        if (ffprobe.empty())
+        {
+            error = L"ffprobe no está instalado";
+            return false;
+        }
+
+        auto command = Quote(ffprobe) + L" -v error -print_format json "
+            L"-show_format -show_streams " + Quote(path);
+        std::string output;
+        DWORD exitCode = 1;
+        if (!RunProcessCapture(command, output, exitCode) || exitCode != 0)
+        {
+            error = L"ffprobe no pudo leer el vídeo";
+            return false;
+        }
+
+        try
+        {
+            auto root = JsonObject::Parse(winrt::to_hstring(output));
+            auto format = root.GetNamedObject(L"format");
+            double duration = 0;
+            double bitrate = 0;
+            double size = 0;
+            if (format.HasKey(L"duration"))
+                duration = _wtof(
+                    format.GetNamedString(L"duration").c_str());
+            if (format.HasKey(L"bit_rate"))
+                bitrate = _wtof(
+                    format.GetNamedString(L"bit_rate").c_str());
+            if (format.HasKey(L"size"))
+                size = _wtof(format.GetNamedString(L"size").c_str());
+
+            int width = 0;
+            int height = 0;
+            double fps = 0;
+            std::wstring videoCodec;
+            std::wstring audioCodec;
+            auto streams = root.GetNamedArray(L"streams");
+            for (uint32_t i = 0; i < streams.Size(); ++i)
+            {
+                auto stream = streams.GetObjectAt(i);
+                std::wstring type;
+                if (stream.HasKey(L"codec_type"))
+                    type = stream.GetNamedString(L"codec_type").c_str();
+                if (type == L"video" && width == 0)
+                {
+                    width = static_cast<int>(
+                        stream.GetNamedNumber(L"width", 0));
+                    height = static_cast<int>(
+                        stream.GetNamedNumber(L"height", 0));
+                    if (stream.HasKey(L"r_frame_rate"))
+                        fps = Rate(stream.GetNamedString(
+                            L"r_frame_rate").c_str());
+                    if (fps == 0 && stream.HasKey(L"avg_frame_rate"))
+                        fps = Rate(stream.GetNamedString(
+                            L"avg_frame_rate").c_str());
+                    if (stream.HasKey(L"codec_name"))
+                        videoCodec = stream.GetNamedString(
+                            L"codec_name").c_str();
+                }
+                else if (type == L"audio" && audioCodec.empty())
+                {
+                    if (stream.HasKey(L"codec_name"))
+                        audioCodec = stream.GetNamedString(
+                            L"codec_name").c_str();
+                }
+            }
+
+            if (width <= 0 || height <= 0)
+            {
+                error = L"ffprobe no encontró una pista de vídeo";
+                return false;
+            }
+            if (size <= 0)
+            {
+                std::error_code fsError;
+                auto fileSize = std::filesystem::file_size(path, fsError);
+                if (!fsError)
+                    size = static_cast<double>(fileSize);
+            }
+
+            JsonObject meta;
+            meta.SetNamedValue(L"version",
+                JsonValue::CreateNumberValue(1));
+            meta.SetNamedValue(L"width",
+                JsonValue::CreateNumberValue(width));
+            meta.SetNamedValue(L"height",
+                JsonValue::CreateNumberValue(height));
+            meta.SetNamedValue(L"fps",
+                JsonValue::CreateNumberValue(fps));
+            meta.SetNamedValue(L"durationMs",
+                JsonValue::CreateNumberValue(duration * 1000.0));
+            meta.SetNamedValue(L"bitrate",
+                JsonValue::CreateNumberValue(bitrate));
+            meta.SetNamedValue(L"size",
+                JsonValue::CreateNumberValue(size));
+            meta.SetNamedValue(L"videoCodec",
+                JsonValue::CreateStringValue(winrt::hstring(videoCodec)));
+            meta.SetNamedValue(L"audioCodec",
+                JsonValue::CreateStringValue(winrt::hstring(audioCodec)));
+            meta.SetNamedValue(L"webOptimized",
+                JsonValue::CreateBooleanValue(webOptimized));
+            meta.SetNamedValue(L"originalSize",
+                JsonValue::CreateNumberValue(
+                    static_cast<double>(originalSize)));
+            json = winrt::to_string(meta.Stringify());
+            return true;
+        }
+        catch (...)
+        {
+            error = L"ffprobe devolvió datos inválidos";
+            return false;
+        }
     }
 }

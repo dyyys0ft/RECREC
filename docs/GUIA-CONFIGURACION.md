@@ -102,7 +102,10 @@ pulsas **Open admin panel**. También puedes rotarla con **New password**.
 ![Panel de administración](screenshots/recrec-admin.png)
 
 Cada vídeo activo tiene un botón **Edit**. Abre un editor con el reproductor y
-dos puntos, **In** y **Out** (puedes fijarlos desde el playhead). Desde ahí:
+una barra con dos tiradores, **In** y **Out**: arrástralos (o toca la barra) y
+el vídeo salta a ese punto para previsualizar el corte. Los campos numéricos
+muestran el tiempo exacto y los botones **Set from playhead** fijan cada punto
+en la posición actual. Desde ahí:
 
 - **Download clip** graba el fragmento en el navegador y lo descarga.
 - **Publish clip** lo sube a R2 como un vídeo nuevo, con su propio enlace para
@@ -112,6 +115,12 @@ dos puntos, **In** y **Out** (puedes fijarlos desde el playhead). Desde ahí:
   “Clip sin transcripción”.
 
 La grabación del clip es en tiempo real: un clip de 20 s tarda ~20 s.
+
+El panel y el visor muestran la calidad del archivo (resolución, FPS, bitrate y
+códecs). En los vídeos optimizados para web verás una etiqueta **Web** y el
+tamaño del original.
+
+![Editor In/Out con vista previa](screenshots/recrec-editor.png)
 
 ### Paso 5: probar una grabación
 
@@ -220,8 +229,10 @@ Elige **una** de las dos opciones.
 
 3. Deja activado **Optimize uploads for web (720p)** para que los vídeos
    grandes se suban como una copia más ligera (720p, ~3 Mbps) y el visor cargue
-   rápido. El original se queda en tu equipo. Necesita **ffmpeg**; si no está
-   instalado, RECREC sube el original. Puedes instalarlo con:
+   rápido. El original se queda en tu equipo. RECREC analiza la copia con
+   ffprobe y sube un pequeño `.meta.json` con la calidad real; el panel y el
+   visor la muestran. Necesita **ffmpeg**; si no está instalado, RECREC sube el
+   original. Puedes instalarlo con:
 
    ```powershell
    winget install Gyan.FFmpeg
@@ -320,7 +331,9 @@ detecta el idioma. Es una descarga única; después funciona sin conexión.
 - Hex ejecuta el modelo en tu equipo; el audio no se sube a Cloudflare.
 - **Optimize uploads for web** usa ffmpeg y crea una copia 720p para el visor;
   el original local no se modifica. Los clips del editor se publican como
-  vídeos activos y se pueden desactivar o borrar desde el panel.
+  vídeos activos y se pueden desactivar o borrar desde el panel. La calidad
+  (resolución, FPS, bitrate y códecs) se guarda en un sidecar
+  `<clave>.meta.json` junto al vídeo y se muestra en el panel y el visor.
 
 ---
 
