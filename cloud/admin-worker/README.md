@@ -87,7 +87,9 @@ generates Worker links for old objects too.
 - **All / Active / Shared / Disabled / Deleted** tabs, search, storage counter.
 - **Preview** (or the frame thumbnail) opens the video player inside the panel,
   with its quality metadata, the HUD screenshots saved next to the recording
-  and an **Open watch page** button (active videos only).
+  and an **Open watch page** button (active videos only). Clicking a capture
+  opens a full-screen viewer with previous/next navigation; rows with captures
+  show a **Screenshots · N** label and rows without them show no label.
 - Rows show only **Preview**, **Share** and **Edit**; **More settings** contains
   rename, copy link, disable/enable and delete.
 - Each row shows a green **Transcription** badge, a yellow

@@ -140,7 +140,9 @@ R2 binding, not the app's S3 keys, so it keeps working when automatic uploads
 need new credentials.
 
 HUD screenshots saved next to each recording are uploaded with the video and
-shown in the Preview gallery. The compact row actions are **Preview**, **Share**
+shown in the Preview gallery. Click a capture to open a full-screen viewer with
+previous/next arrows; videos that have captures show a **Screenshots · N** label
+in the list, and videos without them show no extra label. The compact row actions are **Preview**, **Share**
 and **Edit**; **More settings** holds rename, copy link, disable/enable and
 delete. Above each video the panel shows **Transcription** in green when the
 transcript is in R2, or **Transcription failed: <reason>** in yellow when it is
@@ -149,6 +151,10 @@ missing or the app reported an error; manual uploads and clips show a neutral
 and minutes were transcribed and marks the remaining quota as **Unlimited**:
 Hex runs locally, is free and has no account, word or minute limit, so there is
 no credit balance to run out.
+
+Closing the main window does not quit RECREC: it hides to the notification area
+and keeps uploads and transcription running. Use the tray icon's **Open
+RECREC** or **Exit RECREC** menu; only Exit fully stops the app.
 
 The TRANSCRIPTION section has an **Upload the video first, then transcribe**
 switch (on by default). With it enabled, RECREC finishes the video upload before

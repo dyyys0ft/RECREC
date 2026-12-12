@@ -163,6 +163,13 @@ que funciona aunque las subidas automáticas necesiten credenciales nuevas.
   cuota mensual, por eso el badge dice **Unlimited** y no hay créditos que se
   puedan agotar.
 
+### Cerrar RECREC y seguir en segundo plano
+
+Cerrar la ventana principal **no cierra la app**: RECREC se oculta en el área de
+notificación (la bandeja de Windows) y sigue subiendo vídeos y transcribiendo en
+segundo plano. Para abrirlo de nuevo, pulsa el icono de RECREC en la bandeja.
+Para cerrarlo de verdad, abre el menú del icono y elige **Exit RECREC**.
+
 ### Paso 5: probar una grabación
 
 1. Graba algo con RECREC.

@@ -122,6 +122,8 @@ check("admin has preview and manual upload", adminHtml.includes('id="previewModa
   adminHtml.includes("function openPreview") && adminHtml.includes('id="uploadModal"'));
 check("admin has a duration column", adminHtml.includes("<th>Duration</th>") &&
   adminHtml.includes("durationTd") && adminHtml.includes("v.durationMs > 0"));
+check("admin has screenshot label and viewer", adminHtml.includes("shotLabel") &&
+  adminHtml.includes('id="shotViewer"') && adminHtml.includes("openShotViewer"));
 
 res = await call("/" + key);
 let html = await res.text();
@@ -234,6 +236,11 @@ check("transcription failure reason", !!failedRecord && failedRecord.hasTranscri
   failedRecord.transcriptError === "stale failure", JSON.stringify(failedRecord));
 
 await bucket.put(transcriptKey + ".screenshots/screenshot-001.png", new Uint8Array([137, 80, 78, 71]), { httpMetadata: { contentType: "image/png" } });
+res = await call("/api/videos", {}, cookie);
+list = await res.json();
+const shotRecord = list.videos.find(v => v.key === transcriptKey);
+check("screenshot count in list", !!shotRecord && shotRecord.screenshotCount === 1 &&
+  shotRecord.hasScreenshots === true, JSON.stringify(shotRecord));
 res = await call("/api/screenshots?key=" + encodeURIComponent(transcriptKey), {}, cookie);
 const shots = await res.json();
 check("screenshot list", res.status === 200 && shots.screenshots.length === 1 &&

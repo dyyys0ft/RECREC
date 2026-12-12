@@ -914,9 +914,23 @@ namespace recrec
         });
         m_uploadRetryTimer.Start();
 
+        m_window.AppWindow().Closing([this](auto const&,
+            winrt::Microsoft::UI::Windowing::AppWindowClosingEventArgs const& args)
+        {
+            if (m_forceQuit || !m_trayIcon)
+                return;
+            args.Cancel(true);
+            m_window.DispatcherQueue().TryEnqueue([this] { HideToTray(); });
+        });
+
         m_window.Closed([this](auto const&, auto const&)
         {
             m_shuttingDown = true;
+            if (m_trayIcon)
+            {
+                m_trayIcon->Destroy();
+                m_trayIcon.reset();
+            }
             StopRecording(false);
             StopWebcam();
             StopPreview();
@@ -961,6 +975,11 @@ namespace recrec
     MainWindow::~MainWindow()
     {
         m_shuttingDown = true;
+        if (m_trayIcon)
+        {
+            m_trayIcon->Destroy();
+            m_trayIcon.reset();
+        }
         StopRecording(false);
         StopWebcam();
         StopPreview();
@@ -1053,6 +1072,92 @@ namespace recrec
             Log(L"Transcription: ffmpeg=" + engine.ffmpeg +
                 L" hex=" + engine.hex);
         }
+
+        if (!m_trayIcon)
+        {
+            m_trayIcon = std::make_unique<TrayIcon>();
+            if (!m_trayIcon->Create(GetModuleHandleW(nullptr),
+                    FindAsset(L"recrec.ico"),
+                    L"RECREC - running in the notification area",
+                    [this] { ShowFromTray(); },
+                    [this] { QuitFromTray(); }))
+            {
+                Log(L"Tray icon could not be created");
+                m_trayIcon.reset();
+            }
+        }
+    }
+
+    void MainWindow::HideToTray()
+    {
+        if (m_shuttingDown || m_forceQuit)
+            return;
+        try
+        {
+            m_window.AppWindow().Hide();
+        }
+        catch (...)
+        {
+            if (auto hwnd = FindAppWindow())
+                ShowWindow(hwnd, SW_HIDE);
+        }
+        if (!m_recording)
+        {
+            StopPreview();
+            TrimMemory();
+        }
+        if (m_trayIcon && !m_trayHintShown)
+        {
+            m_trayHintShown = true;
+            m_trayIcon->ShowBalloon(L"RECREC",
+                Tr(L"RECREC is still running. Use the notification-area icon to open it or quit.",
+                    L"RECREC sigue en segundo plano. Usa el icono de la bandeja para abrirlo o salir."));
+        }
+        Log(L"Window hidden to the notification area");
+    }
+
+    void MainWindow::ShowFromTray()
+    {
+        if (m_shuttingDown)
+            return;
+        try
+        {
+            m_window.AppWindow().Show();
+        }
+        catch (...)
+        {
+            if (auto hwnd = FindAppWindow())
+                ShowWindow(hwnd, SW_SHOW);
+        }
+        m_window.Activate();
+        if (auto hwnd = FindAppWindow())
+            SetForegroundWindow(hwnd);
+        if (!m_recording)
+            StartPreview();
+        Log(L"Window restored from the notification area");
+    }
+
+    void MainWindow::QuitFromTray()
+    {
+        if (m_shuttingDown)
+            return;
+        if (m_recording)
+        {
+            auto message = Tr(
+                L"A recording is in progress. Stop it and quit RECREC?",
+                L"Hay una grabación en curso. ¿Detenerla y salir de RECREC?");
+            auto choice = MessageBoxW(FindAppWindow(), message.c_str(),
+                L"RECREC", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST);
+            if (choice != IDYES)
+                return;
+        }
+        m_forceQuit = true;
+        if (m_trayIcon)
+        {
+            m_trayIcon->Destroy();
+            m_trayIcon.reset();
+        }
+        m_window.Close();
     }
 
     void MainWindow::BuildUi()

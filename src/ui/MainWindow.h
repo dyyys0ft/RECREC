@@ -4,6 +4,7 @@
 #include "app/Settings.h"
 #include "app/Updater.h"
 #include "app/UploadHistory.h"
+#include "ui/TrayIcon.h"
 #include "capture/SourceEnumerator.h"
 
 #include <chrono>
@@ -55,6 +56,9 @@ namespace recrec
         void QueueDueUploads();
         void SyncUploadHistory();
         void RefreshUploadHistory();
+        void HideToTray();
+        void ShowFromTray();
+        void QuitFromTray();
         void ScanUploadFolder();
         void CaptureScreenshot();
         void UploadNextCloudFile();
@@ -156,6 +160,9 @@ namespace recrec
         winrt::Microsoft::UI::Xaml::DispatcherTimer m_uploadRetryTimer{ nullptr };
         winrt::Microsoft::UI::Xaml::DispatcherTimer m_uploadStartupTimer{ nullptr };
         std::atomic<bool> m_uploadSyncBusy{ false };
+        std::unique_ptr<TrayIcon> m_trayIcon;
+        bool m_trayHintShown = false;
+        bool m_forceQuit = false;
         std::atomic<int> m_lastUploadPercent{ -1 };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_busyIcon{ nullptr };
         winrt::Microsoft::UI::Xaml::DispatcherTimer m_busyTimer{ nullptr };

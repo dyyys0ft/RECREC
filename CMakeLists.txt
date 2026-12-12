@@ -51,6 +51,7 @@ set(RECREC_SOURCES
     src/ui/CloudflareSetupDialog.cpp
     src/util/Log.cpp
     src/ui/MainWindow.cpp
+    src/ui/TrayIcon.cpp
     src/ui/HudWindow.cpp
     src/ui/WebcamOverlay.cpp
     src/ui/SourcePicker.cpp

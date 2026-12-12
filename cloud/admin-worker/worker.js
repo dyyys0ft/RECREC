@@ -187,6 +187,7 @@ async function reconcile(env, state) {
   let changed = false;
   const transcriptKeys = new Set();
   const transcriptionStatusKeys = new Set();
+  const screenshotCounts = new Map();
   for (const key of Object.keys(state.videos)) {
     if (!isVideoKey(key)) {
       delete state.videos[key];
@@ -196,6 +197,15 @@ async function reconcile(env, state) {
   do {
     const page = await env.BUCKET.list({ prefix: VIDEO_PREFIX, cursor, limit: 1000 });
     for (const object of page.objects) {
+      const shotMarker = ".screenshots/";
+      const shotIndex = object.key.indexOf(shotMarker);
+      if (shotIndex > 0) {
+        const shotVideoKey = object.key.slice(0, shotIndex);
+        const shotName = object.key.slice(shotIndex + shotMarker.length);
+        if (isVideoKey(shotVideoKey) && /^screenshot-\d+\.png$/i.test(shotName))
+          screenshotCounts.set(shotVideoKey,
+            (screenshotCounts.get(shotVideoKey) || 0) + 1);
+      }
       if (object.key.endsWith(".transcription.json")) {
         transcriptionStatusKeys.add(object.key);
       } else if (object.key.endsWith(".json")) {
@@ -236,6 +246,12 @@ async function reconcile(env, state) {
     const hasTranscript = transcriptKeys.has(key);
     if (!!record.hasTranscript !== hasTranscript) {
       record.hasTranscript = hasTranscript;
+      changed = true;
+    }
+    const shotCount = screenshotCounts.get(key) || 0;
+    if ((record.screenshotCount || 0) !== shotCount) {
+      record.screenshotCount = shotCount;
+      record.hasScreenshots = shotCount > 0;
       changed = true;
     }
     if (hasTranscript) {
@@ -303,6 +319,8 @@ function publicList(origin, state, quotaBytes) {
       hasTranscript: !!value.hasTranscript,
       transcriptStatus: value.transcriptStatus || "none",
       transcriptError: value.transcriptError || "",
+      screenshotCount: value.screenshotCount || 0,
+      hasScreenshots: !!value.hasScreenshots,
       width: value.width || 0,
       height: value.height || 0,
       fps: value.fps || 0,
@@ -1357,6 +1375,7 @@ td.name .transcriptState{font-size:10px;font-weight:600;line-height:1.35;margin-
 td.name .transcriptState.ok{color:#6ee7a0;text-transform:uppercase;letter-spacing:.06em}
 td.name .transcriptState.fail{color:#f5c451;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 td.name .transcriptState.none{color:#82828a;white-space:nowrap;text-overflow:ellipsis}
+td.name .shotLabel{display:inline-block;margin-top:4px;padding:1px 7px;border-radius:999px;background:#12232e;border:1px solid #1e3a4a;color:#7dd3fc;font-size:9.5px;font-weight:600;letter-spacing:.04em}
 td.name .file{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 td.name .key{font-size:11px;color:#6f6f78;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .badge{display:inline-block;padding:3px 9px;border-radius:999px;font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}
@@ -1376,10 +1395,20 @@ td.duration{color:#b8b8c0;font-variant-numeric:tabular-nums;white-space:nowrap}
 .editor .previewMeta{color:#a8a8b0;font-size:12px;margin:10px 0 0;line-height:1.5}
 .editor .shotsTitle{color:#9a9aa2;font-size:10px;letter-spacing:.12em;text-transform:uppercase;margin-top:12px;font-weight:600}
 .editor .shots{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
-.editor .shots a{display:block;border-radius:8px;line-height:0}
+.editor .shots button{display:block;padding:0;border:0;background:none;border-radius:8px;line-height:0;cursor:pointer}
 .editor .shots img{width:148px;height:83px;object-fit:cover;border-radius:8px;border:1px solid #2f2f36;display:block}
-.editor .shots a:hover img{border-color:#22c55e}
+.editor .shots button:hover img{border-color:#22c55e}
+.editor .shots button:focus-visible{outline:2px solid #22c55e;outline-offset:2px}
 .editor .shotsEmpty{color:#82828a;font-size:11.5px;margin-top:4px}
+.shotViewer{position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;padding:30px}
+.shotViewer[hidden]{display:none}
+.shotViewer img{max-width:92vw;max-height:84vh;border-radius:10px;background:#000;box-shadow:0 20px 60px rgba(0,0,0,.65)}
+.shotViewer button{position:absolute;border:1px solid #3a3a42;background:rgba(28,28,32,.92);color:#e8e8ee;border-radius:999px;cursor:pointer;font:600 24px/1 inherit;width:46px;height:46px;display:grid;place-items:center}
+.shotViewer button:hover{border-color:#22c55e;color:#6ee7a0}
+.shotViewer .shotClose{top:18px;right:20px;font-size:20px}
+.shotViewer .shotPrev{left:20px;top:50%;transform:translateY(-50%)}
+.shotViewer .shotNext{right:20px;top:50%;transform:translateY(-50%)}
+.shotViewerCounter{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);background:#1c1c20;border:1px solid #3a3a42;border-radius:999px;padding:6px 12px;color:#e8e8ee;font-size:12px}
 .actions button.primary{background:#22c55e;border-color:#22c55e;color:#08130c}
 .actions button.danger{color:#f87171}
 .actions button:disabled{opacity:.4;cursor:default}
@@ -1519,8 +1548,8 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
     <h2 id="previewTitle">Preview</h2>
     <video id="previewVideo" class="previewVideo" controls playsinline preload="metadata"></video>
     <p class="previewMeta" id="previewMeta"></p>
-    <div class="shotsTitle" id="previewShotsTitle">Screenshots</div>
-    <div class="shots" id="previewShots"></div>
+    <div class="shotsTitle" id="previewShotsTitle" hidden>Screenshots</div>
+    <div class="shots" id="previewShots" hidden></div>
     <div class="row">
       <button id="previewWatch" type="button" class="primary">Open watch page</button>
       <button id="previewCopy" type="button">Copy link</button>
@@ -1529,6 +1558,13 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
     <p class="status" id="previewStatus"></p>
     <p class="hint">This preview uses the same stream as the watch page. Close it to stop buffering.</p>
   </div>
+</div>
+<div class="shotViewer" id="shotViewer" hidden>
+  <button class="shotClose" id="shotViewerClose" type="button" aria-label="Close">✕</button>
+  <button class="shotPrev" id="shotViewerPrev" type="button" aria-label="Previous">‹</button>
+  <img id="shotViewerImage" alt="Screenshot">
+  <button class="shotNext" id="shotViewerNext" type="button" aria-label="Next">›</button>
+  <div class="shotViewerCounter" id="shotViewerCounter"></div>
 </div>
 <div class="modal" id="uploadModal" hidden>
   <div class="editor uploader">
@@ -1874,6 +1910,12 @@ function render() {
         qualityLine += (qualityLine ? ' · ' : '') + 'Manual';
       qualityRow.textContent = qualityLine;
       nameText.append(qualityRow);
+    }
+    if (v.screenshotCount > 0) {
+      const shotLabel = document.createElement('span');
+      shotLabel.className = 'shotLabel';
+      shotLabel.textContent = 'Screenshots · ' + v.screenshotCount;
+      nameText.append(shotLabel);
     }
     nameRow.append(thumb, nameText);
     nameTd.append(nameRow);
@@ -2352,8 +2394,48 @@ const previewWatch = $('previewWatch');
 const previewCopy = $('previewCopy');
 const previewShots = $('previewShots');
 const previewShotsTitle = $('previewShotsTitle');
+const shotViewer = $('shotViewer');
+const shotViewerImage = $('shotViewerImage');
+const shotViewerCounter = $('shotViewerCounter');
 let previewSource = null;
 let previewRequest = 0;
+let previewShotList = [];
+let previewShotIndex = 0;
+
+function showShot(index) {
+  if (!previewShotList.length) return;
+  const count = previewShotList.length;
+  previewShotIndex = (index + count) % count;
+  const shot = previewShotList[previewShotIndex];
+  shotViewerImage.src = shot.url;
+  shotViewerImage.alt = shot.name;
+  shotViewerCounter.textContent = (previewShotIndex + 1) + ' / ' + count;
+  shotViewer.hidden = false;
+  previewVideo.pause();
+}
+function closeShotViewer() {
+  shotViewer.hidden = true;
+  shotViewerImage.removeAttribute('src');
+  shotViewerCounter.textContent = '';
+}
+function openShotViewer(index) {
+  showShot(index);
+}
+$('shotViewerClose').addEventListener('click', closeShotViewer);
+$('shotViewerPrev').addEventListener('click', () => showShot(previewShotIndex - 1));
+$('shotViewerNext').addEventListener('click', () => showShot(previewShotIndex + 1));
+shotViewer.addEventListener('click', (event) => {
+  if (event.target === shotViewer) closeShotViewer();
+});
+document.addEventListener('keydown', (event) => {
+  if (shotViewer.hidden) return;
+  if (event.key === 'Escape') closeShotViewer();
+  else if (event.key === 'ArrowLeft') showShot(previewShotIndex - 1);
+  else if (event.key === 'ArrowRight') showShot(previewShotIndex + 1);
+  else return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
 
 function openPreview(v) {
   previewSource = v;
@@ -2374,45 +2456,48 @@ function openPreview(v) {
   previewModal.hidden = false;
 
   const requestId = ++previewRequest;
-  previewShotsTitle.textContent = 'Screenshots';
-  previewShots.innerHTML = '<div class="shotsEmpty">Loading screenshots...</div>';
+  previewShotList = [];
+  previewShotIndex = 0;
+  closeShotViewer();
+  previewShotsTitle.hidden = true;
+  previewShots.hidden = true;
+  previewShots.replaceChildren();
   fetch('/api/screenshots?key=' + encodeURIComponent(v.key),
     { credentials: 'same-origin', cache: 'no-store' })
     .then((response) => response.json())
     .then((data) => {
       if (requestId !== previewRequest || previewSource !== v) return;
       const list = Array.isArray(data.screenshots) ? data.screenshots : [];
-      previewShotsTitle.textContent = list.length
-        ? 'Screenshots (' + list.length + ')' : 'Screenshots';
+      previewShotList = list;
+      if (!list.length) return;
+      previewShotsTitle.hidden = false;
+      previewShotsTitle.textContent = 'Screenshots (' + list.length + ')';
+      previewShots.hidden = false;
       previewShots.replaceChildren();
-      if (!list.length) {
-        const empty = document.createElement('div');
-        empty.className = 'shotsEmpty';
-        empty.textContent = 'No screenshots uploaded for this video.';
-        previewShots.append(empty);
-        return;
-      }
-      for (const shot of list) {
-        const link = document.createElement('a');
-        link.href = shot.url;
-        link.target = '_blank';
-        link.rel = 'noopener';
+      list.forEach((shot, index) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.title = 'Open ' + shot.name;
         const image = document.createElement('img');
         image.src = shot.url;
         image.alt = shot.name;
         image.loading = 'lazy';
-        link.append(image);
-        previewShots.append(link);
-      }
+        button.append(image);
+        button.addEventListener('click', () => openShotViewer(index));
+        previewShots.append(button);
+      });
     })
     .catch(() => {
       if (requestId !== previewRequest) return;
-      previewShots.innerHTML =
-        '<div class="shotsEmpty">Could not load the screenshots.</div>';
+      previewShotsTitle.hidden = true;
+      previewShots.hidden = true;
     });
 }
 function closePreview() {
   previewRequest += 1;
+  closeShotViewer();
+  previewShotList = [];
+  previewShotIndex = 0;
   previewVideo.pause();
   previewVideo.removeAttribute('src');
   previewVideo.load();
