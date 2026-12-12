@@ -148,6 +148,21 @@ que funciona aunque las subidas automáticas necesiten credenciales nuevas.
 
 ![Diálogo para subir un vídeo con calidad Original, 1080p, 720p o 480p](screenshots/recrec-admin-upload.png)
 
+### Capturas, estado de transcripción y acciones
+
+- Las capturas del HUD guardadas en la carpeta de cada grabación se suben junto
+  al vídeo y aparecen en la galería **Screenshots** del Preview.
+- Cada fila muestra solo **Preview**, **Share** y **Edit**. **More settings**
+  abre el resto: renombrar, copiar enlace, desactivar/activar y borrar.
+- Encima de cada vídeo aparece **Transcription** en verde si el JSON de la
+  transcripción está en R2. Si no está, aparece en amarillo
+  **Transcription failed: motivo**; los clips y las subidas manuales muestran un
+  aviso neutro porque no tienen transcripción por diseño.
+- Arriba del panel, **HEX USAGE** muestra cuántos vídeos y minutos se han
+  transcrito. Hex es local y gratis: no tiene cuenta, límite de palabras ni
+  cuota mensual, por eso el badge dice **Unlimited** y no hay créditos que se
+  puedan agotar.
+
 ### Paso 5: probar una grabación
 
 1. Graba algo con RECREC.

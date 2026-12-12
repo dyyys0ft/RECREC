@@ -31,6 +31,7 @@
 #include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
+#include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.UI.h>
@@ -3181,6 +3182,79 @@ namespace recrec
         }).detach();
     }
 
+    void MainWindow::UploadTranscriptionFailureFor(
+        std::wstring const& videoPath, std::wstring const& error)
+    {
+        if (!error.empty())
+            m_pendingTranscriptionFailures[videoPath] = error;
+
+        auto key = m_cloudKeys.find(videoPath);
+        if (key == m_cloudKeys.end())
+        {
+            if (!error.empty())
+                Log(L"Transcription status: waiting for the video upload: " +
+                    error);
+            return;
+        }
+
+        auto pending = m_pendingTranscriptionFailures.find(videoPath);
+        std::wstring reason = error;
+        if (reason.empty() && pending != m_pendingTranscriptionFailures.end())
+            reason = pending->second;
+        if (reason.empty())
+            return;
+        m_pendingTranscriptionFailures.erase(videoPath);
+
+        CloudConfig config{
+            m_settings->cloudEndpoint,
+            m_settings->cloudBucket,
+            m_settings->cloudAccessKey,
+            m_settings->cloudSecretKey,
+            m_settings->cloudPublicBase,
+            m_settings->cloudPrefix };
+        if (!CloudConfigComplete(config))
+            return;
+
+        auto objectKey = key->second + L".transcription.json";
+        std::string body;
+        try
+        {
+            winrt::Windows::Data::Json::JsonObject status;
+            status.SetNamedValue(L"version",
+                winrt::Windows::Data::Json::JsonValue::CreateNumberValue(1));
+            status.SetNamedValue(L"status",
+                winrt::Windows::Data::Json::JsonValue::CreateStringValue(
+                    L"failed"));
+            status.SetNamedValue(L"error",
+                winrt::Windows::Data::Json::JsonValue::CreateStringValue(
+                    winrt::hstring(reason)));
+            status.SetNamedValue(L"updatedAt",
+                winrt::Windows::Data::Json::JsonValue::CreateNumberValue(
+                    static_cast<double>(std::time(nullptr))));
+            body = winrt::to_string(status.Stringify());
+        }
+        catch (...)
+        {
+            Log(L"Transcription status: could not build the JSON sidecar");
+            return;
+        }
+
+        std::thread([this, config, objectKey, body, reason]
+        {
+            std::wstring uploadError;
+            if (!PutCloudObject(config, objectKey, body, "application/json",
+                    uploadError))
+            {
+                Log(L"Transcription status upload failed: " + uploadError);
+            }
+            else
+            {
+                Log(L"Transcription status uploaded: " + objectKey +
+                    L" (" + reason + L")");
+            }
+        }).detach();
+    }
+
     void MainWindow::ScheduleUploadBanner()
     {
         if (!m_uploadBanner)
@@ -3390,6 +3464,41 @@ namespace recrec
                 {
                     Log(L"Cloud: metadata probe failed: " + metaError);
                 }
+
+                // HUD screenshots live next to the recording. Upload them
+                // under <video key>.screenshots/ so the admin preview can show
+                // the exact frames the user captured.
+                std::error_code shotError;
+                auto folder = std::filesystem::path(path).parent_path();
+                for (auto const& entry : std::filesystem::directory_iterator(
+                         folder, shotError))
+                {
+                    if (shotError || !entry.is_regular_file(shotError))
+                        continue;
+                    auto name = entry.path().filename().wstring();
+                    if (name.rfind(L"screenshot-", 0) != 0 ||
+                        _wcsicmp(entry.path().extension().c_str(), L".png") != 0)
+                        continue;
+
+                    std::ifstream shotFile(entry.path(), std::ios::binary);
+                    std::string shotBody((std::istreambuf_iterator<char>(
+                        shotFile)), std::istreambuf_iterator<char>());
+                    if (shotBody.empty())
+                        continue;
+
+                    std::wstring shotUploadError;
+                    auto shotKey = result.key + L".screenshots/" + name;
+                    if (!PutCloudObject(config, shotKey, shotBody, "image/png",
+                            shotUploadError))
+                    {
+                        Log(L"Cloud: screenshot upload failed " + shotKey +
+                            L": " + shotUploadError);
+                    }
+                    else
+                    {
+                        Log(L"Cloud: screenshot uploaded " + shotKey);
+                    }
+                }
             }
 
             if (!webPath.empty())
@@ -3446,6 +3555,7 @@ namespace recrec
                     m_lastCloudLink = result.url;
                     m_cloudKeys[path] = result.key;
                     UploadTranscriptFor(path);
+                    UploadTranscriptionFailureFor(path, L"");
                     if (m_cloudCopyButton)
                         m_cloudCopyButton.IsEnabled(true);
                     if (m_settings->cloudCopyLink)
@@ -4934,6 +5044,7 @@ namespace recrec
                 HideBusy();
                 if (!ok)
                 {
+                    UploadTranscriptionFailureFor(file, error);
                     SetStatus(Tr(L"Transcription failed", L"Fallo al transcribir"));
                     auto message = Tr(
                         L"Transcription failed:\n\n",
@@ -4943,6 +5054,7 @@ namespace recrec
                     return;
                 }
 
+                m_pendingTranscriptionFailures.erase(file);
                 SetStatus(Tr(L"Transcription saved: ",
                     L"Transcripción guardada: ") +
                     std::filesystem::path(textPath).filename().wstring());

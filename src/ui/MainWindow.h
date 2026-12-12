@@ -63,6 +63,8 @@ namespace recrec
         void OpenAdminPanel();
         void ScheduleUploadBanner();
         void UploadTranscriptFor(std::wstring const& videoPath);
+        void UploadTranscriptionFailureFor(std::wstring const& videoPath,
+            std::wstring const& error);
         void ShowUploadBanner();
         void HideUploadBanner();
         void CreateCloudSite();
@@ -141,6 +143,7 @@ namespace recrec
         std::wstring m_lastCloudLink;
         std::map<std::wstring, std::wstring> m_cloudKeys;
         std::map<std::wstring, std::wstring> m_pendingTranscripts;
+        std::map<std::wstring, std::wstring> m_pendingTranscriptionFailures;
         std::map<std::wstring, bool> m_uploadNotify;
         bool m_uploading = false;
         std::deque<std::wstring> m_uploadQueue;

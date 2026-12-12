@@ -27,6 +27,10 @@ links through the Worker, so **Disable** and **Delete** really block the link
   `durationMs`, `fps`, `vcodec` and `acodec`. The panel records
   `manual: true`; manual videos skip transcript polling and show a "subido
   manualmente" note on the watch page.
+- `GET /api/screenshots?key=<key>` - authenticated list of the screenshots
+  stored under `<key>.screenshots/`.
+- `GET /shot/<key>/<screenshot-....png>` - authenticated screenshot image;
+  used by the preview gallery in the admin panel.
 - State is stored in `_admin/state.json` inside the same bucket (small JSON
   with status and share counters; no secrets).
 - Auth is stored in `_admin/auth.json`: a salted SHA-256 hash of the admin
@@ -82,8 +86,14 @@ generates Worker links for old objects too.
 
 - **All / Active / Shared / Disabled / Deleted** tabs, search, storage counter.
 - **Preview** (or the frame thumbnail) opens the video player inside the panel,
-  with its quality metadata and an **Open watch page** button (active videos
-  only).
+  with its quality metadata, the HUD screenshots saved next to the recording
+  and an **Open watch page** button (active videos only).
+- Rows show only **Preview**, **Share** and **Edit**; **More settings** contains
+  rename, copy link, disable/enable and delete.
+- Each row shows a green **Transcription** badge, a yellow
+  **Transcription failed: reason** badge, or a neutral note for manual
+  uploads/clips. The **Hex usage** card at the top shows transcriptions and
+  minutes; Hex is local and unlimited, so the remaining quota is "Unlimited".
 - **Upload video** opens the manual upload dialog: choose a local MP4/WebM,
   set a title and quality (Original, 1080p, 720p or 480p). Original stores the
   exact file (up to 100 MB); lower presets re-encode with MediaRecorder in the

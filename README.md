@@ -139,6 +139,17 @@ in the watch page (they have no transcript). This path goes through the Worker
 R2 binding, not the app's S3 keys, so it keeps working when automatic uploads
 need new credentials.
 
+HUD screenshots saved next to each recording are uploaded with the video and
+shown in the Preview gallery. The compact row actions are **Preview**, **Share**
+and **Edit**; **More settings** holds rename, copy link, disable/enable and
+delete. Above each video the panel shows **Transcription** in green when the
+transcript is in R2, or **Transcription failed: <reason>** in yellow when it is
+missing or the app reported an error; manual uploads and clips show a neutral
+"no transcription" note. The **Hex usage** card at the top shows how many videos
+and minutes were transcribed and marks the remaining quota as **Unlimited**:
+Hex runs locally, is free and has no account, word or minute limit, so there is
+no credit balance to run out.
+
 For a new Cloudflare account, **CLOUD -> Create admin site automatically**
 does the whole setup: it creates the R2 bucket, deploys the admin panel to
 Pages, connects the bucket, generates the admin password and fills the app

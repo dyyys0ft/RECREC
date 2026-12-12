@@ -32,6 +32,10 @@ export default {
         return await serveTranscript(request, env, url,
           url.pathname.slice("/transcript/".length));
       }
+      if (url.pathname.startsWith("/shot/")) {
+        return await serveScreenshot(request, env, url,
+          url.pathname.slice("/shot/".length));
+      }
       return await serveWatch(request, env, url);
     } catch (error) {
       return new Response("Server error: " + (error && error.message ? error.message : error), {
@@ -181,6 +185,8 @@ function videoUrl(origin, key) {
 async function reconcile(env, state) {
   let cursor;
   let changed = false;
+  const transcriptKeys = new Set();
+  const transcriptionStatusKeys = new Set();
   for (const key of Object.keys(state.videos)) {
     if (!isVideoKey(key)) {
       delete state.videos[key];
@@ -190,6 +196,13 @@ async function reconcile(env, state) {
   do {
     const page = await env.BUCKET.list({ prefix: VIDEO_PREFIX, cursor, limit: 1000 });
     for (const object of page.objects) {
+      if (object.key.endsWith(".transcription.json")) {
+        transcriptionStatusKeys.add(object.key);
+      } else if (object.key.endsWith(".json")) {
+        const transcriptVideoKey = object.key.slice(0, -5);
+        if (isVideoKey(transcriptVideoKey))
+          transcriptKeys.add(transcriptVideoKey);
+      }
       if (!isVideoKey(object.key))
         continue;
       let existing = state.videos[object.key];
@@ -217,6 +230,48 @@ async function reconcile(env, state) {
     }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
+
+  for (const [key, record] of Object.entries(state.videos)) {
+    if (!isVideoKey(key)) continue;
+    const hasTranscript = transcriptKeys.has(key);
+    if (!!record.hasTranscript !== hasTranscript) {
+      record.hasTranscript = hasTranscript;
+      changed = true;
+    }
+    if (hasTranscript) {
+      if (record.transcriptStatus !== "ok" || record.transcriptError) {
+        record.transcriptStatus = "ok";
+        record.transcriptError = "";
+        changed = true;
+      }
+      continue;
+    }
+    const statusKey = key + ".transcription.json";
+    if (transcriptionStatusKeys.has(statusKey)) {
+      try {
+        const object = await env.BUCKET.get(statusKey);
+        if (object) {
+          const parsed = JSON.parse(await object.text());
+          const status = String(parsed.status || "failed");
+          const error = String(parsed.error || "");
+          if (record.transcriptStatus !== status ||
+              record.transcriptError !== error) {
+            record.transcriptStatus = status;
+            record.transcriptError = error;
+            changed = true;
+          }
+        }
+      } catch {
+        // A damaged status file becomes a generic failure; the admin still
+        // explains that no transcript was uploaded.
+      }
+    } else if (record.transcriptStatus &&
+               record.transcriptStatus !== "none") {
+      record.transcriptStatus = "none";
+      record.transcriptError = "";
+      changed = true;
+    }
+  }
   if (changed) await saveState(env, state);
   return state;
 }
@@ -245,6 +300,9 @@ function publicList(origin, state, quotaBytes) {
       clip: !!value.clip,
       manual: !!value.manual,
       quality: value.quality || "",
+      hasTranscript: !!value.hasTranscript,
+      transcriptStatus: value.transcriptStatus || "none",
+      transcriptError: value.transcriptError || "",
       width: value.width || 0,
       height: value.height || 0,
       fps: value.fps || 0,
@@ -265,6 +323,9 @@ function publicList(origin, state, quotaBytes) {
     deleted: videos.filter((v) => v.status === "deleted").length,
     views: videos.reduce((sum, v) => sum + (v.views || 0), 0),
     bytes: videos.filter((v) => v.status !== "deleted").reduce((sum, v) => sum + v.size, 0),
+    transcribed: videos.filter((v) => v.hasTranscript).length,
+    transcribedMs: videos.filter((v) => v.hasTranscript)
+      .reduce((sum, v) => sum + (v.durationMs || 0), 0),
     quotaBytes,
   };
   return { videos, stats };
@@ -317,6 +378,24 @@ async function handleApi(request, env) {
     const quotaBytes = Math.max(1, Number(env.STORAGE_QUOTA_GB || 10)) *
       1024 * 1024 * 1024;
     return json(publicList(url.origin, state, quotaBytes));
+  }
+  if (url.pathname === "/api/screenshots" && request.method === "GET") {
+    const key = String(url.searchParams.get("key") || "");
+    if (!isVideoKey(key) || key.length > 512)
+      return json({ error: "bad key" }, 400);
+    const prefix = key + ".screenshots/";
+    const list = await env.BUCKET.list({ prefix, limit: 1000 });
+    const encodedKey = key.split("/").map(encodeURIComponent).join("/");
+    const screenshots = list.objects
+      .map((object) => object.key.slice(prefix.length))
+      .filter((name) => /^screenshot-\d+\.png$/i.test(name))
+      .sort()
+      .map((name) => ({
+        name,
+        url: url.origin + "/shot/" + encodedKey + "/" +
+          encodeURIComponent(name),
+      }));
+    return json({ screenshots });
   }
   if (url.pathname === "/api/clips" && request.method === "POST") {
     const origin = request.headers.get("Origin");
@@ -1079,6 +1158,49 @@ function baseHeaders(object) {
   return headers;
 }
 
+async function serveScreenshot(request, env, url, keyPath) {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return new Response("Method not allowed", {
+      status: 405, headers: { allow: "GET, HEAD" },
+    });
+  }
+  if (!(await isAuthed(request, env))) {
+    return new Response("Not found", {
+      status: 404,
+      headers: { "cache-control": "no-store" },
+    });
+  }
+  let decoded;
+  try {
+    decoded = decodeURIComponent((keyPath || "").replace(/^\/+/, ""));
+  } catch {
+    return new Response("Bad request", { status: 400 });
+  }
+  const slash = decoded.lastIndexOf("/");
+  if (slash <= 0)
+    return new Response("Not found", { status: 404 });
+  const key = decoded.slice(0, slash);
+  const name = decoded.slice(slash + 1);
+  if (!isVideoKey(key) || key.length > 512 || !/^screenshot-\d+\.png$/i.test(name))
+    return new Response("Not found", { status: 404 });
+
+  const objectKey = key + ".screenshots/" + name;
+  const object = request.method === "HEAD"
+    ? await env.BUCKET.head(objectKey)
+    : await env.BUCKET.get(objectKey);
+  if (!object) return new Response("Not found", { status: 404 });
+
+  const headers = new Headers();
+  headers.set("content-type", "image/png");
+  headers.set("cache-control", "private, max-age=300");
+  headers.set("content-length", String(object.size));
+  if (object.httpEtag) headers.set("etag", object.httpEtag);
+  return new Response(request.method === "HEAD" ? null : object.body, {
+    status: 200,
+    headers,
+  });
+}
+
 async function serveVideo(request, env, url, keyPath) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response("Method not allowed", { status: 405, headers: { "allow": "GET, HEAD" } });
@@ -1189,6 +1311,11 @@ h1 span{display:block;font-size:10px;color:#82828a;letter-spacing:.16em;text-tra
 a.ghost,button.ghost{background:transparent;border:1px solid #3a3a42;color:#d8d8de;border-radius:9px;padding:8px 12px;font:inherit;font-size:12.5px;text-decoration:none;cursor:pointer}
 button.ghost:hover,a.ghost:hover{border-color:#5a5a64}
 main{max-width:1180px;margin:0 auto;padding:24px}
+.hexUsage{display:flex;align-items:center;justify-content:space-between;gap:14px;border:1px solid #1f3a2a;border-radius:16px;background:linear-gradient(180deg,#142018,#17171a);padding:14px 18px;margin-bottom:16px}
+.hexNumbers{font-size:15px;margin-top:4px}
+.hexNumbers b{font-weight:600}
+.hexNote{margin:6px 0 0;color:#82828a;font-size:11px;line-height:1.45}
+.hexBadge{flex:none;background:#12351f;color:#6ee7a0;border:1px solid #1f5a36;border-radius:999px;padding:7px 12px;font-size:10px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}
 .storage{border:1px solid #29292e;border-radius:16px;background:#1b1b1e;padding:16px 18px;margin-bottom:16px}
 .storage-top{display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
 .kicker{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:#82828a;font-weight:600}
@@ -1226,6 +1353,10 @@ td.name .thumb.loaded::after{opacity:0}
 td.name .thumb:hover{border-color:#22c55e}
 td.name .thumb.placeholder{background:#141416;border-style:dashed;cursor:default}
 td.name .thumb.placeholder::after{content:"—";color:#55555f;background:none}
+td.name .transcriptState{font-size:10px;font-weight:600;line-height:1.35;margin-bottom:2px;overflow:hidden}
+td.name .transcriptState.ok{color:#6ee7a0;text-transform:uppercase;letter-spacing:.06em}
+td.name .transcriptState.fail{color:#f5c451;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+td.name .transcriptState.none{color:#82828a;white-space:nowrap;text-overflow:ellipsis}
 td.name .file{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 td.name .key{font-size:11px;color:#6f6f78;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .badge{display:inline-block;padding:3px 9px;border-radius:999px;font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}
@@ -1243,8 +1374,20 @@ td.duration{color:#b8b8c0;font-variant-numeric:tabular-nums;white-space:nowrap}
 .editor.previewer{width:min(960px,96vw)}
 .editor video.previewVideo{max-height:60vh}
 .editor .previewMeta{color:#a8a8b0;font-size:12px;margin:10px 0 0;line-height:1.5}
+.editor .shotsTitle{color:#9a9aa2;font-size:10px;letter-spacing:.12em;text-transform:uppercase;margin-top:12px;font-weight:600}
+.editor .shots{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.editor .shots a{display:block;border-radius:8px;line-height:0}
+.editor .shots img{width:148px;height:83px;object-fit:cover;border-radius:8px;border:1px solid #2f2f36;display:block}
+.editor .shots a:hover img{border-color:#22c55e}
+.editor .shotsEmpty{color:#82828a;font-size:11.5px;margin-top:4px}
 .actions button.primary{background:#22c55e;border-color:#22c55e;color:#08130c}
 .actions button.danger{color:#f87171}
+.actions button:disabled{opacity:.4;cursor:default}
+.actions button.more{border-color:#3a3a42}
+.moreMenu{position:fixed;z-index:50;min-width:180px;background:#1c1c20;border:1px solid #3a3a42;border-radius:10px;padding:6px;box-shadow:0 14px 34px rgba(0,0,0,.55)}
+.moreMenu button{display:block;width:100%;text-align:left;background:none;border:0;color:#e8e8ee;padding:8px 10px;border-radius:7px;font:500 12px inherit;cursor:pointer}
+.moreMenu button:hover{background:#2a2a30}
+.moreMenu button.danger{color:#f87171}
 .empty{padding:48px 16px;text-align:center;color:#82828a}
 footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#22c55e;color:#08130c;
@@ -1295,6 +1438,14 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
   <a class="ghost" href="/admin/logout">Log out</a>
 </header>
 <main>
+  <section class="hexUsage">
+    <div>
+      <div class="kicker">Hex usage</div>
+      <div class="hexNumbers"><b id="hexTranscribed">0</b> <span id="hexTranscriptionWord">transcriptions</span> · <b id="hexMinutes">0 min</b> transcribed</div>
+      <p class="hexNote" id="hexNote">Hex runs locally and is free: no account, no word or minute limit.</p>
+    </div>
+    <div class="hexBadge">Unlimited</div>
+  </section>
   <section class="storage">
     <div class="storage-top">
       <div>
@@ -1368,6 +1519,8 @@ footer{color:#5f5f68;font-size:11px;text-align:center;margin:22px 0 8px}
     <h2 id="previewTitle">Preview</h2>
     <video id="previewVideo" class="previewVideo" controls playsinline preload="metadata"></video>
     <p class="previewMeta" id="previewMeta"></p>
+    <div class="shotsTitle" id="previewShotsTitle">Screenshots</div>
+    <div class="shots" id="previewShots"></div>
     <div class="row">
       <button id="previewWatch" type="button" class="primary">Open watch page</button>
       <button id="previewCopy" type="button">Copy link</button>
@@ -1589,6 +1742,64 @@ function captureThumbnail(key, thumb) {
   });
 }
 
+let moreMenu = null;
+let moreAnchor = null;
+function closeMoreMenu() {
+  if (moreMenu) {
+    moreMenu.remove();
+    moreMenu = null;
+  }
+  moreAnchor = null;
+}
+function openMoreMenu(v, anchor) {
+  closeMoreMenu();
+  const menu = document.createElement('div');
+  menu.className = 'moreMenu';
+  const add = (label, handler, danger) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    if (danger) button.className = 'danger';
+    button.onclick = () => {
+      closeMoreMenu();
+      handler();
+    };
+    menu.append(button);
+  };
+  add('Rename', () => renameVideo(v));
+  if (v.status === 'active') add('Copy link', () => copy(v.url));
+  if (v.status === 'disabled') add('Enable', () => act(v.key, 'enable'));
+  else if (v.status === 'active') add('Disable', () => act(v.key, 'disable'));
+  if (v.status !== 'deleted') {
+    add('Delete', () => {
+      if (confirm('Delete this video permanently? ' + v.name +
+          ' - the link will stop working.')) act(v.key, 'delete');
+    }, true);
+  }
+  document.body.append(menu);
+  const rect = anchor.getBoundingClientRect();
+  const left = Math.max(12, Math.min(window.innerWidth - 196,
+    rect.right - 180));
+  menu.style.left = left + 'px';
+  menu.style.top = (rect.bottom + 6) + 'px';
+  if (rect.bottom + menu.offsetHeight > window.innerHeight - 12)
+    menu.style.top = Math.max(12, rect.top - menu.offsetHeight - 6) + 'px';
+  moreMenu = menu;
+  moreAnchor = anchor;
+  setTimeout(() => {
+    document.addEventListener('click', closeMoreMenuOnOutside);
+  }, 0);
+}
+function closeMoreMenuOnOutside(event) {
+  if (!moreMenu) return;
+  if (moreMenu.contains(event.target) || event.target === moreAnchor) return;
+  document.removeEventListener('click', closeMoreMenuOnOutside);
+  closeMoreMenu();
+}
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') closeMoreMenu();
+});
+window.addEventListener('scroll', closeMoreMenu, { passive: true });
 function render() {
   const visible = videos.filter(v => {
     if (filter === 'shared') return v.sharedCount > 0 && v.status !== 'deleted';
@@ -1622,9 +1833,37 @@ function render() {
     }
     const nameText = document.createElement('div');
     nameText.className = 'nameText';
+    const transcriptState = document.createElement('div');
+    let transcriptClass = 'none';
+    let transcriptText = '';
+    const transcriptReason = String(v.transcriptError || '').trim();
+    if (v.hasTranscript) {
+      transcriptClass = 'ok';
+      transcriptText = 'Transcription';
+    } else if (v.manual) {
+      transcriptText = 'No transcription (manual upload)';
+    } else if (v.clip) {
+      transcriptText = 'No transcription (clip)';
+    } else if (v.transcriptStatus === 'failed') {
+      transcriptClass = 'fail';
+      transcriptText = 'Transcription failed: ' +
+        (transcriptReason || 'unknown reason');
+    } else if (v.transcriptStatus === 'skipped') {
+      transcriptClass = 'fail';
+      transcriptText = 'Transcription skipped: ' +
+        (transcriptReason || 'no audio');
+    } else {
+      transcriptClass = 'fail';
+      transcriptText = 'Transcription failed: no transcript file was uploaded ' +
+        '(transcription was not run or did not finish).';
+    }
+    transcriptState.className = 'transcriptState ' + transcriptClass;
+    transcriptState.textContent = transcriptText.length > 220
+      ? transcriptText.slice(0, 217) + '...' : transcriptText;
+    transcriptState.title = transcriptText;
     const file = document.createElement('div'); file.className = 'file'; file.textContent = v.title || v.name;
     const key = document.createElement('div'); key.className = 'key'; key.textContent = v.key;
-    nameText.append(file, key);
+    nameText.append(transcriptState, file, key);
     const quality = qualityText(v);
     if (quality || v.webOptimized || v.manual) {
       const qualityRow = document.createElement('div');
@@ -1650,37 +1889,35 @@ function render() {
     sharedTd.textContent = v.sharedCount ? v.sharedCount + ' · ' + formatDate(v.lastShared) : '—';
     const actionsTd = document.createElement('td');
     const actions = document.createElement('div'); actions.className = 'actions';
-    const rename = document.createElement('button');
-    rename.textContent = 'Rename';
-    rename.onclick = () => renameVideo(v);
-    actions.append(rename);
-    if (v.status === 'active') {
-      const play = document.createElement('button');
-      play.className = 'play';
-      play.textContent = '▶ Preview';
-      play.onclick = () => openPreview(v);
-      actions.append(play);
-      const edit = document.createElement('button');
-      edit.textContent = 'Edit';
-      edit.onclick = () => openEditor(v);
-      actions.append(edit);
-    }
-    if (v.status !== 'deleted') {
-      const share = document.createElement('button');
-      share.className = 'primary'; share.textContent = 'Share';
-      share.onclick = () => act(v.key, 'share');
-      const copyBtn = document.createElement('button');
-      copyBtn.textContent = 'Copy link'; copyBtn.onclick = () => copy(v.url);
-      const disable = document.createElement('button');
-      disable.textContent = v.status === 'disabled' ? 'Enable' : 'Disable';
-      disable.onclick = () => act(v.key, v.status === 'disabled' ? 'enable' : 'disable');
-      const del = document.createElement('button');
-      del.className = 'danger'; del.textContent = 'Delete';
-      del.onclick = () => {
-        if (confirm('Delete this video permanently?\\n\\n' + v.name + '\\n\\nThe link will stop working.')) act(v.key, 'delete');
-      };
-      actions.append(share, copyBtn, disable, del);
-    }
+
+    const preview = document.createElement('button');
+    preview.className = 'play';
+    preview.textContent = '▶ Preview';
+    preview.disabled = v.status !== 'active';
+    if (!preview.disabled) preview.onclick = () => openPreview(v);
+    actions.append(preview);
+
+    const share = document.createElement('button');
+    share.className = 'primary';
+    share.textContent = 'Share';
+    share.disabled = v.status !== 'active';
+    if (!share.disabled) share.onclick = () => act(v.key, 'share');
+    actions.append(share);
+
+    const edit = document.createElement('button');
+    edit.textContent = 'Edit';
+    edit.disabled = v.status !== 'active';
+    if (!edit.disabled) edit.onclick = () => openEditor(v);
+    actions.append(edit);
+
+    const more = document.createElement('button');
+    more.className = 'more';
+    more.textContent = 'More settings';
+    more.onclick = (event) => {
+      event.stopPropagation();
+      openMoreMenu(v, more);
+    };
+    actions.append(more);
     actionsTd.append(actions);
     tr.append(nameTd, dateTd, durationTd, sizeTd, viewsTd, statusTd, sharedTd, actionsTd);
     rows.append(tr);
@@ -1711,6 +1948,15 @@ async function load() {
   const data = await res.json();
   videos = data.videos || [];
   quotaBytes = Number(data.stats && data.stats.quotaBytes) || quotaBytes;
+  const transcribed = Number(data.stats && data.stats.transcribed) || 0;
+  const transcribedMs = Number(data.stats && data.stats.transcribedMs) || 0;
+  $('hexTranscribed').textContent = String(transcribed);
+  $('hexTranscriptionWord').textContent =
+    transcribed === 1 ? 'transcription' : 'transcriptions';
+  $('hexMinutes').textContent = Math.round(transcribedMs / 60000) + ' min';
+  $('hexNote').textContent = transcribed > 0
+    ? 'Hex runs locally and is free: no account, no word or minute limit. These are usage stats, not a remaining quota.'
+    : 'No transcriptions yet. Hex runs locally and is free: unlimited, no quota to consume.';
   render();
 }
 function renameVideo(v) {
@@ -2104,7 +2350,10 @@ const previewMeta = $('previewMeta');
 const previewStatus = $('previewStatus');
 const previewWatch = $('previewWatch');
 const previewCopy = $('previewCopy');
+const previewShots = $('previewShots');
+const previewShotsTitle = $('previewShotsTitle');
 let previewSource = null;
+let previewRequest = 0;
 
 function openPreview(v) {
   previewSource = v;
@@ -2123,13 +2372,54 @@ function openPreview(v) {
   previewVideo.src = streamUrl(v.key);
   previewVideo.load();
   previewModal.hidden = false;
+
+  const requestId = ++previewRequest;
+  previewShotsTitle.textContent = 'Screenshots';
+  previewShots.innerHTML = '<div class="shotsEmpty">Loading screenshots...</div>';
+  fetch('/api/screenshots?key=' + encodeURIComponent(v.key),
+    { credentials: 'same-origin', cache: 'no-store' })
+    .then((response) => response.json())
+    .then((data) => {
+      if (requestId !== previewRequest || previewSource !== v) return;
+      const list = Array.isArray(data.screenshots) ? data.screenshots : [];
+      previewShotsTitle.textContent = list.length
+        ? 'Screenshots (' + list.length + ')' : 'Screenshots';
+      previewShots.replaceChildren();
+      if (!list.length) {
+        const empty = document.createElement('div');
+        empty.className = 'shotsEmpty';
+        empty.textContent = 'No screenshots uploaded for this video.';
+        previewShots.append(empty);
+        return;
+      }
+      for (const shot of list) {
+        const link = document.createElement('a');
+        link.href = shot.url;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        const image = document.createElement('img');
+        image.src = shot.url;
+        image.alt = shot.name;
+        image.loading = 'lazy';
+        link.append(image);
+        previewShots.append(link);
+      }
+    })
+    .catch(() => {
+      if (requestId !== previewRequest) return;
+      previewShots.innerHTML =
+        '<div class="shotsEmpty">Could not load the screenshots.</div>';
+    });
 }
 function closePreview() {
+  previewRequest += 1;
   previewVideo.pause();
   previewVideo.removeAttribute('src');
   previewVideo.load();
   previewModal.hidden = true;
   previewSource = null;
+  previewShots.replaceChildren();
+  previewShotsTitle.textContent = 'Screenshots';
 }
 previewVideo.addEventListener('error', () => {
   if (!previewSource) return;

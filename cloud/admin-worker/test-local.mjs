@@ -215,6 +215,33 @@ res = await call("/api/videos/action", { method: "POST",
 check("manual upload delete", res.status === 200 &&
   (await res.json()).status === "deleted" && !bucket.map.has(manual.key));
 
+const transcriptKey = "recrec/2026/12/11/Transcript-Demo.mp4";
+await bucket.put(transcriptKey, new Uint8Array(128), { httpMetadata: { contentType: "video/mp4" } });
+await bucket.put(transcriptKey + ".json", JSON.stringify({ words: [{ text: "hola", startMs: 0 }] }));
+await bucket.put(transcriptKey + ".transcription.json", JSON.stringify({ status: "failed", error: "stale failure" }));
+res = await call("/api/videos", {}, cookie);
+list = await res.json();
+const transcriptRecord = list.videos.find(v => v.key === transcriptKey);
+check("transcript detected", !!transcriptRecord && transcriptRecord.hasTranscript === true &&
+  transcriptRecord.transcriptStatus === "ok" && list.stats.transcribed >= 1,
+  JSON.stringify(transcriptRecord));
+await bucket.delete(transcriptKey + ".json");
+res = await call("/api/videos", {}, cookie);
+list = await res.json();
+const failedRecord = list.videos.find(v => v.key === transcriptKey);
+check("transcription failure reason", !!failedRecord && failedRecord.hasTranscript === false &&
+  failedRecord.transcriptStatus === "failed" &&
+  failedRecord.transcriptError === "stale failure", JSON.stringify(failedRecord));
+
+await bucket.put(transcriptKey + ".screenshots/screenshot-001.png", new Uint8Array([137, 80, 78, 71]), { httpMetadata: { contentType: "image/png" } });
+res = await call("/api/screenshots?key=" + encodeURIComponent(transcriptKey), {}, cookie);
+const shots = await res.json();
+check("screenshot list", res.status === 200 && shots.screenshots.length === 1 &&
+  shots.screenshots[0].name === "screenshot-001.png", JSON.stringify(shots));
+res = await call(new URL(shots.screenshots[0].url).pathname, {}, cookie);
+check("screenshot served with auth", res.status === 200 &&
+  res.headers.get("content-type") === "image/png" && res.headers.get("content-length") === "4");
+
 res = await call("/api/videos");
 check("api requires auth", res.status === 401);
 res = await call("/_admin/state.json");
