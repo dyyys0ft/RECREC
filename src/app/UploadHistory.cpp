@@ -254,6 +254,15 @@ namespace recrec
                 record.nextRetryAt = JsonNumber(object, L"nextRetryAt");
                 record.attempts = static_cast<int>(
                     JsonNumber(object, L"attempts"));
+                try
+                {
+                    if (object.HasKey(L"transcribeAfterUpload") &&
+                        object.GetNamedValue(L"transcribeAfterUpload").ValueType() ==
+                            JsonValueType::Boolean)
+                        record.transcribeAfterUpload =
+                            object.GetNamedBoolean(L"transcribeAfterUpload");
+                }
+                catch (...) { }
 
                 if (record.status.empty())
                     record.status = L"local";
@@ -295,6 +304,9 @@ namespace recrec
                 SetNumber(object, L"nextRetryAt",
                     static_cast<double>(record.nextRetryAt));
                 SetNumber(object, L"attempts", record.attempts);
+                object.SetNamedValue(L"transcribeAfterUpload",
+                    JsonValue::CreateBooleanValue(
+                        record.transcribeAfterUpload));
                 records.Append(object);
             }
             root.SetNamedValue(L"records", records);

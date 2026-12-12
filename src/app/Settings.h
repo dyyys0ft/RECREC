@@ -58,6 +58,9 @@ namespace recrec
         bool cloudEnabled = false;
         bool cloudCopyLink = true;
         bool webOptimize = true;
+        // Upload the video first, then extract the audio locally and upload
+        // the transcript once the video is in R2.
+        bool transcribeAfterUpload = true;
         std::wstring cloudEndpoint;
         std::wstring cloudBucket;
         std::wstring cloudAccessKey;

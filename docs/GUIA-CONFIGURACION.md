@@ -304,6 +304,20 @@ RECREC reintenta al arrancar y cada dos minutos. Los botones de la tarjeta son:
 
 ![Historial local de subidas con tareas de recuperación](screenshots/recrec-uploads.png)
 
+### 3.5.2 Subir primero y transcribir después
+
+En **TRANSCRIPTION** está el interruptor **Subir el vídeo primero y luego
+transcribir**, activado por defecto:
+
+1. RECREC termina de subir el vídeo a R2.
+2. Después separa el audio del vídeo **en local**.
+3. Hex obtiene el texto con tiempos por palabra.
+4. RECREC sube la transcripción junto al vídeo.
+
+Si la subida del vídeo falla, RECREC transcribe igualmente en local para no
+perder el texto y lo sube automáticamente cuando la tarea de recuperación del
+vídeo termina. Nada de audio se envía a la nube durante la transcripción.
+
 ### 3.6 Crear la contraseña del panel
 
 1. Pulsa **Open admin panel**.

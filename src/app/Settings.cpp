@@ -218,6 +218,9 @@ namespace recrec
                     settings.cloudCopyLink = json.GetNamedBoolean(L"cloudCopyLink");
                 if (json.HasKey(L"webOptimize"))
                     settings.webOptimize = json.GetNamedBoolean(L"webOptimize");
+                if (json.HasKey(L"transcribeAfterUpload"))
+                    settings.transcribeAfterUpload =
+                        json.GetNamedBoolean(L"transcribeAfterUpload");
                 if (json.HasKey(L"cloudEndpoint"))
                     settings.cloudEndpoint = json.GetNamedString(L"cloudEndpoint").c_str();
                 if (json.HasKey(L"cloudBucket"))
@@ -324,6 +327,8 @@ namespace recrec
         json.SetNamedValue(L"cloudEnabled", JsonValue::CreateBooleanValue(cloudEnabled));
         json.SetNamedValue(L"cloudCopyLink", JsonValue::CreateBooleanValue(cloudCopyLink));
         json.SetNamedValue(L"webOptimize", JsonValue::CreateBooleanValue(webOptimize));
+        json.SetNamedValue(L"transcribeAfterUpload",
+            JsonValue::CreateBooleanValue(transcribeAfterUpload));
         json.SetNamedValue(L"cloudEndpoint", JsonValue::CreateStringValue(winrt::hstring(cloudEndpoint)));
         json.SetNamedValue(L"cloudBucket", JsonValue::CreateStringValue(winrt::hstring(cloudBucket)));
         json.SetNamedValue(L"cloudAccessKey", JsonValue::CreateStringValue(winrt::hstring(cloudAccessKey)));

@@ -1774,6 +1774,28 @@ namespace recrec
         });
         transcribeRow.Children().Append(openTexts);
         auto transcribeSection = MakeSection(Tr(L"TRANSCRIPTION", L"TRANSCRIPCIÓN"), true);
+
+        m_transcribeAfterUploadBox = MakeSwitch(
+            m_settings->transcribeAfterUpload);
+        m_transcribeAfterUploadBox.Click([this](auto const&,
+            RoutedEventArgs const&)
+        {
+            auto checked = m_transcribeAfterUploadBox.IsChecked();
+            m_settings->transcribeAfterUpload =
+                checked ? checked.Value() : false;
+            m_settings->Save();
+        });
+        transcribeSection.Content.Children().Append(SwitchLine(
+            m_transcribeAfterUploadBox,
+            Tr(L"Upload the video first, then transcribe",
+                L"Subir el vídeo primero y luego transcribir")));
+        auto transcribeOrderHint = Label(Tr(
+            L"The video is uploaded first. Then RECREC separates the audio locally, obtains the text and uploads the transcript.",
+            L"Primero se sube el vídeo. Después RECREC separa el audio en local, obtiene el texto y sube la transcripción."),
+            11, Brush(120, 120, 128));
+        transcribeOrderHint.TextWrapping(TextWrapping::Wrap);
+        transcribeSection.Content.Children().Append(transcribeOrderHint);
+
         transcribeSection.Content.Children().Append(transcribeRow);
 
         // Hex is an external local engine: when it is not installed the
@@ -3521,6 +3543,8 @@ namespace recrec
                 }
 
                 auto* history = m_uploadHistory.Find(path);
+                bool shouldTranscribe = history &&
+                    history->transcribeAfterUpload;
                 auto now = static_cast<long long>(std::time(nullptr));
                 if (history)
                 {
@@ -3542,6 +3566,10 @@ namespace recrec
                         history->nextRetryAt = now +
                             RetryDelaySeconds(history->attempts);
                     }
+                    // On success, or after a failed upload that we will
+                    // transcribe locally, this task is no longer pending.
+                    if (shouldTranscribe && (result.ok || !m_shuttingDown))
+                        history->transcribeAfterUpload = false;
                     m_uploadHistory.Save();
                 }
                 if (!m_shuttingDown)
@@ -3554,6 +3582,14 @@ namespace recrec
                 {
                     m_lastCloudLink = result.url;
                     m_cloudKeys[path] = result.key;
+
+                    // A transcript may already exist (manual transcription or
+                    // an earlier failed-upload fallback). Queue it for upload.
+                    auto transcriptPath = path + L".json";
+                    if (std::filesystem::exists(transcriptPath) &&
+                        m_pendingTranscripts.find(path) ==
+                            m_pendingTranscripts.end())
+                        m_pendingTranscripts[path] = transcriptPath;
                     UploadTranscriptFor(path);
                     UploadTranscriptionFailureFor(path, L"");
                     if (m_cloudCopyButton)
@@ -3571,6 +3607,12 @@ namespace recrec
                         ShellExecuteW(nullptr, L"open", result.url.c_str(),
                             nullptr, nullptr, SW_SHOWNORMAL);
                     }
+
+                    // Upload-first mode: the video is safely in R2 now, so
+                    // separate the audio locally and obtain/upload the text.
+                    if (shouldTranscribe &&
+                        !std::filesystem::exists(transcriptPath))
+                        PromptTranscribeRecording(path);
                 }
                 else
                 {
@@ -3581,6 +3623,13 @@ namespace recrec
                     if (m_cloudStatusText)
                         m_cloudStatusText.Text(winrt::hstring(result.error));
                     Log(L"Cloud: upload failed: " + result.error);
+
+                    // Upload-first mode should not lose the local transcript
+                    // when the upload fails: transcribe now, then upload the
+                    // text when the video recovery task succeeds.
+                    if (shouldTranscribe &&
+                        !std::filesystem::exists(path + L".json"))
+                        PromptTranscribeRecording(path);
                 }
 
                 if (m_uploadQueue.empty())
@@ -5244,16 +5293,33 @@ namespace recrec
                     m_recordingFolder = targetFolder;
                 }
 
-                // Uploading runs in the background; the transcription prompt
-                // (if any) still appears immediately.
-                if (m_settings->cloudEnabled && !m_saveRescued)
-                    StartCloudUpload(savedPath);
-
                 auto hadAudio = m_settings->audioSource != L"none" ||
                     m_settings->systemAudio;
-                if (hadAudio && !m_saveRescued)
+                CloudConfig cloudConfig{
+                    m_settings->cloudEndpoint,
+                    m_settings->cloudBucket,
+                    m_settings->cloudAccessKey,
+                    m_settings->cloudSecretKey,
+                    m_settings->cloudPublicBase,
+                    m_settings->cloudPrefix };
+                bool cloudWillUpload = m_settings->cloudEnabled &&
+                    !m_saveRescued && CloudConfigComplete(cloudConfig);
+                bool deferTranscription = hadAudio && !m_saveRescued &&
+                    m_settings->transcribeAfterUpload && cloudWillUpload;
+
+                if (deferTranscription)
+                {
+                    auto* record = &m_uploadHistory.Upsert(savedPath);
+                    record->transcribeAfterUpload = true;
+                    m_uploadHistory.Save();
+                }
+
+                if (cloudWillUpload)
+                    StartCloudUpload(savedPath);
+
+                if (hadAudio && !m_saveRescued && !deferTranscription)
                     PromptTranscribeRecording(savedPath);
-                else
+                else if (!hadAudio && !m_saveRescued)
                     RevealInExplorer(savedPath);
             });
         }).detach();

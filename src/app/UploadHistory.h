@@ -29,6 +29,7 @@ namespace recrec
         long long uploadedAt = 0;
         long long nextRetryAt = 0;
         int attempts = 0;
+        bool transcribeAfterUpload = false;
     };
 
     // Persistent upload ledger stored next to settings.json. It tracks every

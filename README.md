@@ -150,6 +150,13 @@ and minutes were transcribed and marks the remaining quota as **Unlimited**:
 Hex runs locally, is free and has no account, word or minute limit, so there is
 no credit balance to run out.
 
+The TRANSCRIPTION section has an **Upload the video first, then transcribe**
+switch (on by default). With it enabled, RECREC finishes the video upload before
+it extracts the audio locally, obtains the word-timed text and uploads the
+transcript. If the video upload fails, it still transcribes locally so the text
+is not lost, and uploads that transcript automatically when the video recovery
+task succeeds.
+
 Long recordings are split into about five-minute PCM chunks before calling
 Hex's local API, then the word timestamps are merged with their chunk offsets.
 This avoids Hex's request-size limit (HTTP 413, resource-exhausted), which is a

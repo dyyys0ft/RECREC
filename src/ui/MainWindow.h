@@ -178,6 +178,7 @@ namespace recrec
         winrt::Microsoft::UI::Xaml::Controls::ComboBox m_languageBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::ComboBox m_countdownBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Button m_transcribeButton{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_transcribeAfterUploadBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_transcribeHint{ nullptr };
         bool m_transcriptionReady = false;
         winrt::Microsoft::UI::Xaml::Controls::Slider m_countdownCustom{ nullptr };
