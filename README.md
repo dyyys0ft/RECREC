@@ -150,6 +150,12 @@ and minutes were transcribed and marks the remaining quota as **Unlimited**:
 Hex runs locally, is free and has no account, word or minute limit, so there is
 no credit balance to run out.
 
+Long recordings are split into about five-minute PCM chunks before calling
+Hex's local API, then the word timestamps are merged with their chunk offsets.
+This avoids Hex's request-size limit (HTTP 413, resource-exhausted), which is a
+local transport limit, not a usage quota.
+
+
 For a new Cloudflare account, **CLOUD -> Create admin site automatically**
 does the whole setup: it creates the R2 bucket, deploys the admin panel to
 Pages, connects the bucket, generates the admin password and fills the app

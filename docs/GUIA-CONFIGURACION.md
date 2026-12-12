@@ -361,12 +361,18 @@ detecta el idioma. Es una descarga única; después funciona sin conexión.
 
 ---
 
+> Las grabaciones largas se dividen automáticamente en fragmentos de unos
+> cinco minutos antes de llamar a la API local de Hex. Así se evita el límite
+> local de tamaño de petición (HTTP 413, resource-exhausted), que no es una
+> cuota de uso. Hex sigue siendo gratis e ilimitado.
+
 ## 5. Problemas frecuentes
 
 | Síntoma | Causa probable | Solución |
 |---|---|---|
 | R2 responde 401/403 al subir | Credenciales S3 incorrectas o el token no incluye el bucket | Revisa Access Key, Secret y el scope del token R2 |
 | La subida da 403 `SignatureDoesNotMatch` | El Access Key y el Secret ya no pertenecen al mismo token R2 | Crea un token R2 nuevo en Cloudflare, pégalo en **Configure connection...** y pulsa **SUBIDAS → Reintentar pendientes** |
+| Hex responde 413 `resource-exhausted` | Es el límite local de tamaño de una petición, no una cuota | Actualiza RECREC: divide el audio en fragmentos de 5 minutos y une los tiempos; Hex sigue siendo ilimitado |
 | La subida manual supera los 100 MB | Límite de petición del panel | Usa **720p** o **480p**, o divide el vídeo |
 | La subida manual no puede leer el archivo | Códec que el navegador no puede decodificar | Usa Original si es MP4/WebM, o convierte el archivo a MP4 H.264 |
 | El visor da 404 | Public URL incorrecta o el panel no está desplegado | Copia la URL del proyecto Pages/Worker, sin `/` final |

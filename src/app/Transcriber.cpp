@@ -24,6 +24,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace winrt::Windows::Data::Json;
@@ -832,6 +833,245 @@ namespace recrec
             return buffer;
         }
 
+        // Hex's local API rejects very large request bodies with HTTP 413
+        // ("resource-exhausted"). This is a transport limit, not a usage
+        // quota. Split the extracted PCM WAV into pieces small enough for the
+        // local service and merge the word timestamps with their offsets.
+        struct WavInfo
+        {
+            uint16_t format = 0;
+            uint16_t channels = 0;
+            uint16_t blockAlign = 0;
+            uint16_t bits = 0;
+            uint32_t sampleRate = 0;
+            uint64_t dataOffset = 0;
+            uint64_t dataSize = 0;
+        };
+
+        bool ReadExact(std::istream& stream, void* data, std::streamsize size)
+        {
+            stream.read(static_cast<char*>(data), size);
+            return stream.gcount() == size;
+        }
+
+        uint16_t ReadU16(std::istream& stream)
+        {
+            unsigned char bytes[2]{};
+            if (!ReadExact(stream, bytes, 2))
+                return 0;
+            return static_cast<uint16_t>(bytes[0] |
+                (static_cast<uint16_t>(bytes[1]) << 8));
+        }
+
+        uint32_t ReadU32(std::istream& stream)
+        {
+            unsigned char bytes[4]{};
+            if (!ReadExact(stream, bytes, 4))
+                return 0;
+            return static_cast<uint32_t>(bytes[0]) |
+                (static_cast<uint32_t>(bytes[1]) << 8) |
+                (static_cast<uint32_t>(bytes[2]) << 16) |
+                (static_cast<uint32_t>(bytes[3]) << 24);
+        }
+
+        void WriteU16(std::ostream& stream, uint16_t value)
+        {
+            unsigned char bytes[2] = {
+                static_cast<unsigned char>(value & 0xFF),
+                static_cast<unsigned char>((value >> 8) & 0xFF) };
+            stream.write(reinterpret_cast<char*>(bytes), 2);
+        }
+
+        void WriteU32(std::ostream& stream, uint32_t value)
+        {
+            unsigned char bytes[4] = {
+                static_cast<unsigned char>(value & 0xFF),
+                static_cast<unsigned char>((value >> 8) & 0xFF),
+                static_cast<unsigned char>((value >> 16) & 0xFF),
+                static_cast<unsigned char>((value >> 24) & 0xFF) };
+            stream.write(reinterpret_cast<char*>(bytes), 4);
+        }
+
+        bool ReadWavInfo(std::wstring const& path, WavInfo& info,
+            std::wstring& error)
+        {
+            std::ifstream stream(std::filesystem::path(path),
+                std::ios::binary);
+            if (!stream)
+            {
+                error = L"No se pudo abrir el WAV extraído";
+                return false;
+            }
+
+            char riff[4]{};
+            char wave[4]{};
+            if (!ReadExact(stream, riff, 4) ||
+                std::memcmp(riff, "RIFF", 4) != 0)
+            {
+                error = L"El audio extraído no es un WAV válido";
+                return false;
+            }
+            ReadU32(stream); // RIFF size
+            if (!ReadExact(stream, wave, 4) ||
+                std::memcmp(wave, "WAVE", 4) != 0)
+            {
+                error = L"El audio extraído no es un WAV válido";
+                return false;
+            }
+
+            std::error_code sizeError;
+            auto fileSize = std::filesystem::file_size(path, sizeError);
+            if (sizeError)
+                return false;
+
+            for (int guard = 0; guard < 64; ++guard)
+            {
+                char id[4]{};
+                if (!ReadExact(stream, id, 4))
+                    break;
+                auto size = ReadU32(stream);
+                auto offset = static_cast<uint64_t>(stream.tellg());
+                if (std::memcmp(id, "fmt ", 4) == 0)
+                {
+                    if (size < 16)
+                        break;
+                    std::vector<unsigned char> formatData(size);
+                    if (!ReadExact(stream, formatData.data(), size))
+                        break;
+                    info.format = static_cast<uint16_t>(formatData[0] |
+                        (static_cast<uint16_t>(formatData[1]) << 8));
+                    info.channels = static_cast<uint16_t>(formatData[2] |
+                        (static_cast<uint16_t>(formatData[3]) << 8));
+                    info.sampleRate = static_cast<uint32_t>(formatData[4]) |
+                        (static_cast<uint32_t>(formatData[5]) << 8) |
+                        (static_cast<uint32_t>(formatData[6]) << 16) |
+                        (static_cast<uint32_t>(formatData[7]) << 24);
+                    info.blockAlign = static_cast<uint16_t>(formatData[12] |
+                        (static_cast<uint16_t>(formatData[13]) << 8));
+                    info.bits = static_cast<uint16_t>(formatData[14] |
+                        (static_cast<uint16_t>(formatData[15]) << 8));
+                }
+                else if (std::memcmp(id, "data", 4) == 0)
+                {
+                    info.dataOffset = offset;
+                    info.dataSize = size;
+                    break;
+                }
+                uint64_t skip = static_cast<uint64_t>(size) + (size & 1);
+                if (offset + skip > fileSize)
+                    break;
+                stream.seekg(static_cast<std::streamoff>(offset + skip));
+            }
+
+            if (info.format != 1 || info.channels == 0 || info.bits == 0 ||
+                info.sampleRate == 0 || info.blockAlign == 0 ||
+                info.dataSize == 0)
+            {
+                error = L"El WAV extraído usa un formato no divisible";
+                return false;
+            }
+            if (info.dataOffset + info.dataSize > fileSize)
+            {
+                error = L"El WAV extraído está incompleto";
+                return false;
+            }
+            return true;
+        }
+
+        bool WriteWavPart(std::wstring const& source, WavInfo const& info,
+            std::wstring const& target, uint64_t offset, uint64_t length,
+            std::wstring& error)
+        {
+            length -= length % info.blockAlign;
+            if (length == 0 || length > 0xFFFFFFFFull)
+            {
+                error = L"No se pudo dividir el audio";
+                return false;
+            }
+
+            std::ifstream input(std::filesystem::path(source),
+                std::ios::binary);
+            if (!input)
+            {
+                error = L"No se pudo abrir el WAV extraído";
+                return false;
+            }
+            input.seekg(static_cast<std::streamoff>(info.dataOffset + offset));
+
+            std::ofstream output(std::filesystem::path(target),
+                std::ios::binary | std::ios::trunc);
+            if (!output)
+            {
+                error = L"No se pudo crear una parte del audio";
+                return false;
+            }
+
+            auto dataLength = static_cast<uint32_t>(length);
+            output.write("RIFF", 4);
+            WriteU32(output, 36 + dataLength);
+            output.write("WAVE", 4);
+            output.write("fmt ", 4);
+            WriteU32(output, 16);
+            WriteU16(output, 1);
+            WriteU16(output, info.channels);
+            WriteU32(output, info.sampleRate);
+            WriteU32(output, info.sampleRate * info.blockAlign);
+            WriteU16(output, info.blockAlign);
+            WriteU16(output, info.bits);
+            output.write("data", 4);
+            WriteU32(output, dataLength);
+
+            std::vector<char> buffer(1024 * 1024);
+            uint64_t remaining = length;
+            while (remaining > 0)
+            {
+                auto toRead = static_cast<std::streamsize>(std::min<uint64_t>(
+                    buffer.size(), remaining));
+                input.read(buffer.data(), toRead);
+                if (input.gcount() != toRead)
+                {
+                    error = L"El WAV extraído cambió durante la división";
+                    return false;
+                }
+                output.write(buffer.data(), toRead);
+                if (!output)
+                {
+                    error = L"No se pudo escribir una parte del audio";
+                    return false;
+                }
+                remaining -= static_cast<uint64_t>(toRead);
+            }
+            return true;
+        }
+
+        void AppendJsonArrayWithOffset(JsonObject& merged,
+            JsonObject const& part, wchar_t const* name, double offsetMs)
+        {
+            if (!part.HasKey(name))
+                return;
+            auto source = part.GetNamedArray(name);
+            JsonArray target = merged.HasKey(name)
+                ? merged.GetNamedArray(name) : JsonArray();
+            for (uint32_t i = 0; i < source.Size(); ++i)
+            {
+                auto item = source.GetObjectAt(i);
+                if (item.HasKey(L"startMs"))
+                {
+                    auto value = item.GetNamedNumber(L"startMs", 0) + offsetMs;
+                    item.SetNamedValue(L"startMs",
+                        JsonValue::CreateNumberValue(value));
+                }
+                if (item.HasKey(L"endMs"))
+                {
+                    auto value = item.GetNamedNumber(L"endMs", 0) + offsetMs;
+                    item.SetNamedValue(L"endMs",
+                        JsonValue::CreateNumberValue(value));
+                }
+                target.Append(item);
+            }
+            merged.SetNamedValue(name, target);
+        }
+
         std::wstring BuildText(JsonObject const& response)
         {
             std::wstring text;
@@ -959,50 +1199,171 @@ namespace recrec
                 L"Detectando el idioma y transcribiendo con Hex..."));
         Log(L"Transcribe: running Hex model " + model + L" (auto-detect)");
 
-        std::ifstream wavFile(wave, std::ios::binary);
-        std::string wav((std::istreambuf_iterator<char>(wavFile)),
-            std::istreambuf_iterator<char>());
-        if (wav.empty())
+        WavInfo wavInfo;
+        std::wstring wavError;
+        std::vector<std::pair<std::wstring, double>> parts;
+        double totalMs = 0;
+        if (ReadWavInfo(wave.wstring(), wavInfo, wavError))
         {
-            error = Tr(L"The extracted audio is empty.",
-                L"El audio extraído está vacío.");
-            std::filesystem::remove_all(temporary, fsError);
-            return false;
+            auto bytesPerSecond = static_cast<uint64_t>(wavInfo.sampleRate) *
+                wavInfo.blockAlign;
+            auto chunkBytes = std::min<uint64_t>(bytesPerSecond * 300,
+                16ull * 1024 * 1024);
+            chunkBytes -= chunkBytes % wavInfo.blockAlign;
+            if (chunkBytes == 0)
+                chunkBytes = wavInfo.blockAlign;
+            auto partCount = (wavInfo.dataSize + chunkBytes - 1) / chunkBytes;
+            totalMs = static_cast<double>(wavInfo.dataSize) * 1000.0 /
+                static_cast<double>(bytesPerSecond);
+            Log(L"Transcribe: audio split into " +
+                std::to_wstring(partCount) + L" part(s) of at most " +
+                std::to_wstring(chunkBytes / 1024) + L" KB");
+            for (uint64_t index = 0; index < partCount; ++index)
+            {
+                auto offset = index * chunkBytes;
+                auto length = std::min<uint64_t>(chunkBytes,
+                    wavInfo.dataSize - offset);
+                auto partPath = temporary / (L"part-" +
+                    std::to_wstring(index) + L".wav");
+                if (!WriteWavPart(wave.wstring(), wavInfo,
+                        partPath.wstring(), offset, length, wavError))
+                {
+                    error = wavError;
+                    std::filesystem::remove_all(temporary, fsError);
+                    return false;
+                }
+                auto offsetMs = static_cast<double>(offset) * 1000.0 /
+                    static_cast<double>(bytesPerSecond);
+                parts.emplace_back(partPath.wstring(), offsetMs);
+            }
+        }
+        else
+        {
+            // Unknown WAV layout: one request as before. Long files will hit
+            // Hex's request-size limit, but short files still work.
+            Log(L"Transcribe: WAV split unavailable: " + wavError);
+            parts.emplace_back(wave.wstring(), 0.0);
         }
 
         auto url = service.url + L"/transcriptions?timestamps=word&model=" +
             model + L"&language=" + lang;
-        HttpResult http;
-        if (!HttpRequest(L"POST", url, service.token, wav, "audio/wav",
-                1800000, http, error))
-        {
-            std::filesystem::remove_all(temporary, fsError);
-            return false;
-        }
-
-        if (http.status < 200 || http.status >= 300)
-        {
-            error = Tr(L"Hex could not transcribe this audio (HTTP ",
-                L"Hex no pudo transcribir este audio (HTTP ") +
-                std::to_wstring(http.status) + L")";
-            if (!http.body.empty())
-                error += L": " + std::wstring(http.body.begin(),
-                    http.body.end());
-            std::filesystem::remove_all(temporary, fsError);
-            return false;
-        }
-
         JsonObject response{ nullptr };
-        try
+        std::wstring mergedTranscript;
+        size_t partIndex = 0;
+        for (auto const& partInfo : parts)
         {
-            response = JsonObject::Parse(winrt::to_hstring(http.body));
+            ++partIndex;
+            if (progress)
+            {
+                auto text = Tr(L"Transcribing audio", L"Transcribiendo audio");
+                if (parts.size() > 1)
+                    text += L" " + std::to_wstring(partIndex) + L"/" +
+                        std::to_wstring(parts.size());
+                progress(text + L"...");
+            }
+
+            std::ifstream wavFile(partInfo.first, std::ios::binary);
+            std::string wav((std::istreambuf_iterator<char>(wavFile)),
+                std::istreambuf_iterator<char>());
+            if (wav.empty())
+            {
+                error = Tr(L"The extracted audio is empty.",
+                    L"El audio extraído está vacío.");
+                std::filesystem::remove_all(temporary, fsError);
+                return false;
+            }
+
+            HttpResult http;
+            if (!HttpRequest(L"POST", url, service.token, wav, "audio/wav",
+                    1800000, http, error))
+            {
+                std::filesystem::remove_all(temporary, fsError);
+                return false;
+            }
+
+            if (http.status < 200 || http.status >= 300)
+            {
+                if (http.status == 413)
+                {
+                    error = Tr(
+                        L"Hex rejected the audio chunk as too large (HTTP 413, resource-exhausted). This is a local request-size limit, not a usage quota.",
+                        L"Hex rechazó el fragmento de audio por tamaño (HTTP 413, resource-exhausted). Es un límite local del tamaño de la petición, no una cuota de uso.");
+                }
+                else
+                {
+                    error = Tr(L"Hex could not transcribe this audio (HTTP ",
+                        L"Hex no pudo transcribir este audio (HTTP ") +
+                        std::to_wstring(http.status) + L")";
+                    if (!http.body.empty())
+                        error += L": " + std::wstring(http.body.begin(),
+                            http.body.end());
+                }
+                std::filesystem::remove_all(temporary, fsError);
+                return false;
+            }
+
+            JsonObject part{ nullptr };
+            try
+            {
+                part = JsonObject::Parse(winrt::to_hstring(http.body));
+            }
+            catch (...)
+            {
+                error = Tr(L"Hex returned an invalid transcript.",
+                    L"Hex devolvió una transcripción inválida.");
+                std::filesystem::remove_all(temporary, fsError);
+                return false;
+            }
+
+            if (!response)
+            {
+                response = part;
+            }
+            else
+            {
+                AppendJsonArrayWithOffset(response, part, L"words",
+                    partInfo.second);
+                AppendJsonArrayWithOffset(response, part, L"segments",
+                    partInfo.second);
+            }
+
+            try
+            {
+                if (part.HasKey(L"transcript"))
+                {
+                    std::wstring text =
+                        part.GetNamedString(L"transcript").c_str();
+                    if (!text.empty())
+                    {
+                        if (!mergedTranscript.empty())
+                            mergedTranscript += L" ";
+                        mergedTranscript += text;
+                    }
+                }
+            }
+            catch (...) { }
+
+            if (!partInfo.first.empty() &&
+                partInfo.first != wave.wstring())
+                std::filesystem::remove(partInfo.first, fsError);
         }
-        catch (...)
+
+        if (!response)
         {
-            error = Tr(L"Hex returned an invalid transcript.",
-                L"Hex devolvió una transcripción inválida.");
+            error = Tr(L"Hex returned no transcript.", L"Hex no devolvió transcripción.");
             std::filesystem::remove_all(temporary, fsError);
             return false;
+        }
+        if (totalMs > 0)
+        {
+            response.SetNamedValue(L"durationMs",
+                JsonValue::CreateNumberValue(totalMs));
+        }
+        if (!mergedTranscript.empty())
+        {
+            response.SetNamedValue(L"transcript",
+                JsonValue::CreateStringValue(
+                    winrt::hstring(mergedTranscript)));
         }
 
         if (!response.HasKey(L"words") ||
